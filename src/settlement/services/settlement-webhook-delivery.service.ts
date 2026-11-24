@@ -25,6 +25,7 @@ type WebhookParticipant = {
 
 export class SettlementWebhookDeliveryService {
   private readonly logger = new Logger(SettlementWebhookDeliveryService.name);
+  private readonly deliveryQueues = new Map<string, Promise<void>>();
 
   constructor(private readonly prisma: PrismaClient) {}
 
@@ -108,12 +109,8 @@ export class SettlementWebhookDeliveryService {
         status: 'PENDING',
       },
     });
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const result = await this.deliverStored(delivery.id, retailer.secret, true);
-      if (result.status !== 'RETRYING') return result;
-      if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 200 * (2 ** attempt)));
-    }
-    return this.prisma.settlementWebhookDelivery.findUnique({ where: { id: delivery.id } });
+    this.enqueueImmediateDelivery(delivery.id, delivery.settlementId, retailer.secret);
+    return delivery;
   }
 
   async notifyRetailerDeposit(depositId: string) {
@@ -179,12 +176,8 @@ export class SettlementWebhookDeliveryService {
       },
     });
 
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const result = await this.deliverStored(delivery.id, retailer.secret, true);
-      if (result.status !== 'RETRYING') return result;
-      if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 200 * (2 ** attempt)));
-    }
-    return this.prisma.settlementWebhookDelivery.findUnique({ where: { id: delivery.id } });
+    this.enqueueImmediateDelivery(delivery.id, null, retailer.secret);
+    return delivery;
   }
 
   async processPendingRetries(batchSize = 10): Promise<number> {
@@ -199,8 +192,13 @@ export class SettlementWebhookDeliveryService {
         },
       });
       const pending = await this.prisma.settlementWebhookDelivery.findMany({
-        where: { status: 'RETRYING', nextAttemptAt: { lte: new Date() } },
-        orderBy: { nextAttemptAt: 'asc' },
+        where: {
+          OR: [
+            { status: 'PENDING' },
+            { status: 'RETRYING', nextAttemptAt: { lte: new Date() } },
+          ],
+        },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
         take: batchSize,
       });
       for (const delivery of pending) {
@@ -217,6 +215,33 @@ export class SettlementWebhookDeliveryService {
       }
       throw error;
     }
+  }
+
+  private enqueueImmediateDelivery(deliveryId: string, settlementId: string | null, secret: string): void {
+    const queueKey = settlementId ?? deliveryId;
+    const previous = this.deliveryQueues.get(queueKey) ?? Promise.resolve();
+    let delivery: Promise<void>;
+    delivery = previous
+      .catch(() => undefined)
+      .then(async () => {
+        for (let attempt = 0; attempt < 3; attempt++) {
+          const result = await this.deliverStored(deliveryId, secret, true);
+          if (result.status !== 'RETRYING') return;
+          if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 200 * (2 ** attempt)));
+        }
+      })
+      .catch((error: unknown) => {
+        this.logger.error('[SETTLEMENT_WEBHOOK_DELIVERY] Background delivery failed before recording an outcome', {
+          deliveryId,
+          error: this.errorMessage(error),
+        });
+      })
+      .finally(() => {
+        if (this.deliveryQueues.get(queueKey) === delivery) {
+          this.deliveryQueues.delete(queueKey);
+        }
+      });
+    this.deliveryQueues.set(queueKey, delivery);
   }
 
   private async resolveRetailer(
@@ -281,6 +306,21 @@ export class SettlementWebhookDeliveryService {
       ...(force ? {} : { OR: [{ nextAttemptAt: null }, { nextAttemptAt: { lte: new Date() } }] }),
     };
     const claimed = await this.prisma.$transaction(async (tx) => {
+      if (delivery.settlementId && delivery.createdAt) {
+        const earlierDelivery = await tx.settlementWebhookDelivery.findFirst({
+          where: {
+            settlementId: delivery.settlementId,
+            id: { not: delivery.id },
+            status: { in: ['PENDING', 'DELIVERING'] },
+            OR: [
+              { createdAt: { lt: delivery.createdAt } },
+              { createdAt: delivery.createdAt, id: { lt: delivery.id } },
+            ],
+          },
+          select: { id: true },
+        });
+        if (earlierDelivery) return false;
+      }
       const claim = await tx.settlementWebhookDelivery.updateMany({
         where: claimWhere,
         data: {

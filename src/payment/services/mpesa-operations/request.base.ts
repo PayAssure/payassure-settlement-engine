@@ -57,7 +57,7 @@ export abstract class MpesaRequestBase extends MpesaAuthenticationBase {
         endpoint,
         environment: environment || 'not set (defaulting to sandbox)',
       });
-      token = await this.getAccessToken(credentials, endpoint, loggedPayload);
+      token = await this.getAccessToken(credentials, endpoint, loggedPayload, { rejectedToken: token });
       logTokenUse(token, 2);
       response = await sendRequest(token);
       data = await readResponse(response);

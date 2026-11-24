@@ -38,6 +38,41 @@ Open Swagger UI at http://localhost:3000/api and call `GET /settlement/hello`.
 
 Core settlement and reconciliation engine for the PayAssure financial platform.
 
+## Run with Docker Compose
+
+Docker Compose starts the API and PostgreSQL database. The API waits for the
+database health check, applies Prisma migrations on startup, and exposes its
+health endpoint at `http://localhost:3000/payassure/health`.
+
+1. Copy the example environment file and replace the placeholder credentials:
+
+   ```bash
+   cp .env.example .env
+   ```
+
+2. Build and start the services:
+
+   ```bash
+   docker compose up --build -d
+   ```
+
+3. Follow API startup and migration logs:
+
+   ```bash
+   docker compose logs -f api
+   ```
+
+The API and Swagger UI are available at `http://localhost:3000` and
+`http://localhost:3000/api`. Set `APP_PORT` in `.env` to change the host port.
+Integration settings (such as bank, M-Pesa, and SMTP credentials) can also be
+added to `.env`; do not commit that file. For integrations that use a private
+key, mount the key into the container and set the corresponding path variable
+rather than adding the key to the image.
+
+PostgreSQL data is stored in the `postgres_data` named volume and survives
+container recreation. `docker compose down -v` also deletes that database
+volume and its data.
+
 ## CORS configuration
 
 Set `CORS_ORIGIN` in the API deployment environment to allow the documentation

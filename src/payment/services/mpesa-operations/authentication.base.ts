@@ -5,6 +5,7 @@ import { getMpesaEnv } from '../../config/mpesa.env';
 import type { MpesaRequestCredentials, PaymentRequestLog } from './types';
 import { MpesaEnvironmentBase } from './environment.base';
 import { sanitizeMpesaResponsePayload } from './request-logging';
+import { mpesaAccessTokenCache } from './access-token-cache';
 
 export abstract class MpesaAuthenticationBase extends MpesaEnvironmentBase {
   protected getAccessTokenFingerprint(token: string): string {
@@ -32,7 +33,25 @@ export abstract class MpesaAuthenticationBase extends MpesaEnvironmentBase {
     credentials?: MpesaRequestCredentials,
     operation?: string,
     requestPayload?: Record<string, unknown>,
+    options: { rejectedToken?: string } = {},
   ): Promise<string> {
+    const env = getMpesaEnv();
+    const consumerKey = credentials?.consumerKey ?? env.consumerKey;
+    const consumerSecret = credentials?.consumerSecret ?? env.consumerSecret;
+    const environment = credentials?.environment ?? env.environment;
+    const scope = JSON.stringify([this.getBaseUrl(environment), consumerKey ?? '', consumerSecret ?? '']);
+    return mpesaAccessTokenCache.get(
+      scope,
+      () => this.requestAccessToken(credentials, operation, requestPayload),
+      options.rejectedToken,
+    );
+  }
+
+  private async requestAccessToken(
+    credentials?: MpesaRequestCredentials,
+    operation?: string,
+    requestPayload?: Record<string, unknown>,
+  ): Promise<{ accessToken: string; expiresInSeconds?: number }> {
     const env = getMpesaEnv();
     const consumerKey = credentials?.consumerKey ?? env.consumerKey;
     const consumerSecret = credentials?.consumerSecret ?? env.consumerSecret;
@@ -89,6 +108,10 @@ export abstract class MpesaAuthenticationBase extends MpesaEnvironmentBase {
       tokenLength: token.length,
       tokenFingerprint: this.getAccessTokenFingerprint(token),
     });
-    return token;
+    const expiresInSeconds = Number((payload as Record<string, unknown>).expires_in);
+    return {
+      accessToken: token,
+      expiresInSeconds: Number.isFinite(expiresInSeconds) ? expiresInSeconds : undefined,
+    };
   }
 }

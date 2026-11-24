@@ -268,19 +268,25 @@ the deposit contributes to the retailer's pooled escrow balance.
 
 ## 6. Retry and delivery behavior
 
-For the retailer endpoint, PayAssure makes a synchronous HTTP or HTTPS request
-with a five-second request timeout. A transport error or retryable non-2xx
-response is retried up to three total attempts with a short backoff.
+For the retailer endpoint, PayAssure persists the event and queues delivery
+before returning to settlement processing. The HTTP or HTTPS request runs in
+the background, so a slow or unavailable retailer endpoint does not hold the
+payment callback or payout dispatch path. Initial attempts are queued in
+per-settlement order. A transport error or retryable non-2xx response is
+retried up to three total attempts with a short backoff.
 Non-retryable 4xx responses (such as `404` and `405`) are logged and stopped
 immediately; `408`, `425`, `429`, and 5xx responses remain retryable. Redirects
 are rejected. Delivery failures are logged and do not roll back payment,
 settlement, or deposit state.
 
-Webhook deliveries are stored. If the immediate attempts do not deliver an
-event, the retry scheduler can retry it later using the same event ID. The
-sender does not guarantee delivery after a process crash or permanent receiver
-failure, so use idempotent processing and reconcile important transactions if
-an event is not received. Each distinct event has its own event ID.
+Webhook deliveries are stored before delivery starts. Pending deliveries are
+recovered on application startup and by the retry scheduler, which polls every
+30 seconds; later retry attempts use the same event ID and payload. The sender
+does not guarantee delivery after permanent receiver failure or exhaustion of
+the retry limit, so use idempotent processing and reconcile important
+transactions if an event is not received. Each distinct event has its own
+event ID. Since delivery is asynchronous, an event may reach the POS after
+settlement processing or payout submission has already advanced.
 
 ### Diagnosing delivery failures
 

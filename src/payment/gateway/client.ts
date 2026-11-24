@@ -3,6 +3,7 @@ import {
   sanitizeMpesaRequestPayload,
   sanitizeMpesaResponsePayload,
 } from '../services/mpesa-operations/request-logging';
+import { mpesaAccessTokenCache } from '../services/mpesa-operations/access-token-cache';
 
 function getBaseUrl(environment?: string): string {
   return environment === 'production' ? 'https://api.safaricom.co.ke' : 'https://sandbox.safaricom.co.ke';
@@ -13,6 +14,23 @@ async function getAccessToken(
   operation: string,
   requestPayload: Record<string, unknown>,
 ): Promise<string> {
+  const baseUrl = getBaseUrl(env.MPESA_ENVIRONMENT);
+  const cacheScope = JSON.stringify([
+    baseUrl,
+    env.MPESA_CONSUMER_KEY ?? '',
+    env.MPESA_CONSUMER_SECRET ?? '',
+  ]);
+  return mpesaAccessTokenCache.get(
+    cacheScope,
+    () => requestAccessToken(env, operation, requestPayload),
+  );
+}
+
+async function requestAccessToken(
+  env: SharedMpesaEnv,
+  operation: string,
+  requestPayload: Record<string, unknown>,
+): Promise<{ accessToken: string; expiresInSeconds?: number }> {
   const auth = Buffer.from(`${env.MPESA_CONSUMER_KEY}:${env.MPESA_CONSUMER_SECRET}`).toString('base64');
   const tokenUrl = `${getBaseUrl(env.MPESA_ENVIRONMENT)}/oauth/v1/generate?grant_type=client_credentials`;
   const response = await fetch(tokenUrl, {
@@ -58,7 +76,11 @@ async function getAccessToken(
     throw new Error(`M-Pesa authentication failed: ${message}`);
   }
 
-  return token;
+  const expiresInSeconds = Number((data as Record<string, unknown>).expires_in);
+  return {
+    accessToken: token,
+    expiresInSeconds: Number.isFinite(expiresInSeconds) ? expiresInSeconds : undefined,
+  };
 }
 
 export async function makeMpesaRequest(env: SharedMpesaEnv, endpoint: string, payload: Record<string, unknown>): Promise<Record<string, unknown>> {
@@ -97,6 +119,15 @@ export async function makeMpesaRequest(env: SharedMpesaEnv, endpoint: string, pa
 
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
+    const errorResponse = typeof data === 'object' && data !== null
+      ? data as Record<string, unknown>
+      : undefined;
+    if (errorResponse?.errorCode === '404.001.03' && errorResponse.errorMessage === 'Invalid Access Token') {
+      mpesaAccessTokenCache.invalidate(
+        JSON.stringify([baseUrl, env.MPESA_CONSUMER_KEY ?? '', env.MPESA_CONSUMER_SECRET ?? '']),
+        token,
+      );
+    }
     const message = typeof data === 'string' ? data : JSON.stringify(data);
     console.error(`[PAYMENT][ERROR] endpoint=${endpoint} status=${response.status} statusText=${response.statusText}`, {
       httpStatus: response.status,
