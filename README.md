@@ -63,7 +63,8 @@ health endpoint at `http://localhost:3000/payassure/health`.
    ```
 
 The API and Swagger UI are available at `http://localhost:3000` and
-`http://localhost:3000/api`. Set `APP_PORT` in `.env` to change the host port.
+`http://localhost:3000/api` by default. Set `APP_PORT` in `.env` to change the
+port used by the app and exposed by Docker Compose.
 Integration settings (such as bank, M-Pesa, and SMTP credentials) can also be
 added to `.env`; do not commit that file. For integrations that use a private
 key, mount the key into the container and set the corresponding path variable
@@ -97,3 +98,17 @@ SMTP_USER=your-smtp-user
 SMTP_PASS=your-smtp-password
 SMTP_FROM=PayAssure <no-reply@example.com>
 ```
+
+To verify SMTP delivery, call the public `POST /email/test` endpoint from Swagger
+at `http://localhost:3000/api`. It accepts a recipient plus an optional message:
+
+```json
+{
+  "to": "you@example.com",
+  "message": "Checking that SMTP delivery works."
+}
+```
+
+Without `message`, it sends a default test message. A successful response means
+the SMTP server accepted the email; check the recipient's inbox (and spam folder)
+to confirm delivery.

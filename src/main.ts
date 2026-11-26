@@ -119,8 +119,9 @@ The CASH provider path includes escrow validation, simulated collection from ret
 
   await bootstrapSuperAdmin();
 
-  await app.listen(3000);
-  console.log('Swagger documentation available on http://localhost:3000/api');
+  const port = Number(process.env.APP_PORT || 3000);
+  await app.listen(port);
+  console.log(`Swagger documentation available on http://localhost:${port}/api`);
 }
 
 bootstrap();
