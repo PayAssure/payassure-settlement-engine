@@ -75,6 +75,28 @@ export abstract class SettlementPayoutCallbackBase extends SettlementPayoutDispa
         return { duplicate: true, status: currentStatus, settlementStatus: undefined };
       }
 
+      const payoutBalanceBatchId = currentAttempt.metadata && typeof currentAttempt.metadata === 'object'
+        ? (currentAttempt.metadata as Record<string, any>).payoutBalanceBatchId
+        : undefined;
+      if (outcome === 'SUCCESSFUL' && typeof payoutBalanceBatchId === 'string') {
+        const payoutBalanceBatch = await tx.settlementPayoutBalanceBatch.findUnique({
+          where: { id: payoutBalanceBatchId },
+        });
+        if (payoutBalanceBatch?.status === 'RESERVED') {
+          await tx.settlementPayoutBalance.update({
+            where: { id: payoutBalanceBatch.balanceId },
+            data: {
+              balance: { decrement: payoutBalanceBatch.amount },
+              reservedAmount: { decrement: payoutBalanceBatch.amount },
+            },
+          });
+          await tx.settlementPayoutBalanceBatch.update({
+            where: { id: payoutBalanceBatch.id },
+            data: { status: 'PAID', paidAt: new Date() },
+          });
+        }
+      }
+
       const attempts = await tx.b2BPayoutAttempt.findMany({
         where: { settlementId },
         select: { status: true },

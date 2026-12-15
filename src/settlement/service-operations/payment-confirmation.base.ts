@@ -1,5 +1,6 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import type PaymentConfirmationDto from '../dto/payment-confirmation.dto';
+import { finalizeSettlementPayoutReservation } from '../../retailer/services/transfer/helpers/settlement-payout-reservation';
 import { SettlementPayoutCallbackBase } from './payout-callback.base';
 
 export abstract class SettlementPaymentConfirmationBase extends SettlementPayoutCallbackBase {
@@ -70,7 +71,16 @@ export abstract class SettlementPaymentConfirmationBase extends SettlementPayout
     const plannedPayoutInstructions = Array.isArray(storedSettlementPlan?.payoutInstructions)
       ? storedSettlementPlan.payoutInstructions as Array<Record<string, any>>
       : null;
-    const supplierAllocations = plannedPayoutInstructions
+    const supplierAllocations: Array<{
+      merchantId: string;
+      amount: number;
+      escrowFundedAmount: number;
+      payoutBalanceBatchId?: string;
+      balancePayoutAmount?: number;
+      pendingBalance?: number;
+      deferred?: boolean;
+      alreadyPaid?: boolean;
+    }> = plannedPayoutInstructions
       ? plannedPayoutInstructions
         .filter((instruction) => instruction.party === 'SUPPLIER' && Number(instruction.amount) > 0)
         .map((instruction) => ({
@@ -97,6 +107,35 @@ export abstract class SettlementPaymentConfirmationBase extends SettlementPayout
     const retailerMerchantId = await this.resolveRetailerMerchantId(settlement);
     const supplierRecipient = supplierMerchantId ? await this.resolveB2bRecipient(settlement, 'SUPPLIER', supplierMerchantId) : null;
     const retailerRecipient = retailerMerchantId ? await this.resolveB2bRecipient(settlement, 'RETAILER', retailerMerchantId) : null;
+    for (const supplier of supplierAllocations) {
+      const prepared = await this.preparePayoutBalance({
+        settlementId: settlement.id,
+        party: 'SUPPLIER',
+        recipientMerchantId: supplier.merchantId,
+        currency: String(settlement.currency ?? 'KES'),
+        amount: supplier.amount,
+      });
+      Object.assign(supplier, {
+        payoutBalanceBatchId: prepared.batchId,
+        balancePayoutAmount: prepared.amount,
+        pendingBalance: prepared.balanceAmount,
+        deferred: prepared.deferred,
+        alreadyPaid: prepared.alreadyPaid ?? false,
+      });
+    }
+    if (retailerPayoutAmount > 0 && !retailerMerchantId) {
+      throw new BadRequestException('A retailer merchant ID is required to track the KES payout balance');
+    }
+    const retailerPayout = retailerPayoutAmount > 0
+      ? await this.preparePayoutBalance({
+        settlementId: settlement.id,
+        party: 'RETAILER',
+        recipientMerchantId: retailerMerchantId ?? '',
+        currency: String(settlement.currency ?? 'KES'),
+        amount: retailerPayoutAmount,
+      })
+      : null;
+    await this.repository.completeTransactionsForSettlement(settlement.id);
     const customerReceived = storedSettlementPlan
       ? Math.max(0, Number(storedSettlementPlan.mpesaAmount ?? 0))
       : String(paymentMethod?.type ?? '').toUpperCase() === 'CASH'
@@ -105,15 +144,19 @@ export abstract class SettlementPaymentConfirmationBase extends SettlementPayout
     const allocationPlan = {
       customerReceived,
       payoutInstructions: [
-        ...supplierAllocations.map((supplier) => ({
+        ...supplierAllocations
+          .filter((supplier) => !supplier.deferred && !supplier.alreadyPaid)
+          .map((supplier) => ({
           party: 'SUPPLIER',
           supplierMerchantId: supplier.merchantId,
-          amount: supplier.amount,
+          amount: supplier.balancePayoutAmount ?? supplier.amount,
+          payoutBalanceBatchId: supplier.payoutBalanceBatchId,
           escrowFundedAmount: supplier.escrowFundedAmount,
         })),
-        ...(retailerPayoutAmount > 0 ? [{
+        ...(retailerPayoutAmount > 0 && !retailerPayout?.deferred && !retailerPayout?.alreadyPaid ? [{
           party: 'RETAILER',
-          amount: retailerPayoutAmount,
+          amount: retailerPayout?.amount ?? retailerPayoutAmount,
+          payoutBalanceBatchId: retailerPayout?.batchId,
           escrowFundedAmount: 0,
         }] : []),
       ],
@@ -125,15 +168,26 @@ export abstract class SettlementPaymentConfirmationBase extends SettlementPayout
         ...supplierAllocations.map((supplier) => ({
           party: 'SUPPLIER',
           supplierMerchantId: supplier.merchantId,
-          amount: supplier.amount,
-          destination: 'B2B payout',
-          status: 'PENDING',
+          amount: supplier.deferred ? supplier.amount : supplier.balancePayoutAmount ?? supplier.amount,
+          destination: supplier.deferred ? 'Carried payable' : 'B2B payout',
+          status: supplier.deferred ? 'PENDING_BALANCE' : supplier.alreadyPaid ? 'ALREADY_PAID' : 'PENDING',
+          ...(supplier.balancePayoutAmount !== undefined ? { originalAmount: supplier.amount } : {}),
+          escrowFundedAmount: supplier.escrowFundedAmount,
+          ...(supplier.deferred ? { pendingBalance: supplier.pendingBalance } : {}),
         })),
         {
           party: 'RETAILER',
-          amount: retailerPayoutAmount,
-          destination: 'B2B payout',
-          status: retailerPayoutAmount > 0 ? 'PENDING' : 'NOT_REQUIRED',
+          amount: retailerPayout?.deferred ? retailerPayoutAmount : retailerPayout?.amount ?? retailerPayoutAmount,
+          destination: retailerPayout?.deferred ? 'Carried payable' : 'B2B payout',
+          status: retailerPayoutAmount <= 0
+            ? 'NOT_REQUIRED'
+            : retailerPayout?.deferred
+              ? 'PENDING_BALANCE'
+              : retailerPayout?.alreadyPaid
+                ? 'ALREADY_PAID'
+                : 'PENDING',
+          ...(retailerPayout?.amount !== undefined ? { originalAmount: retailerPayoutAmount } : {}),
+          ...(retailerPayout?.deferred ? { pendingBalance: retailerPayout.balanceAmount } : {}),
         },
         { party: 'PLATFORM', amount: platformFee, destination: 'Retained fee', status: 'RETAINED' },
       ],
@@ -170,12 +224,27 @@ export abstract class SettlementPaymentConfirmationBase extends SettlementPayout
     const dispatchResults: Array<any> = [];
     try {
       for (const supplier of supplierAllocations) {
+        if (supplier.deferred || supplier.alreadyPaid) {
+          dispatchResults.push({
+            party: 'SUPPLIER',
+            supplierMerchantId: supplier.merchantId,
+            result: {
+              success: true,
+              status: supplier.alreadyPaid ? 'COMPLETED' : 'DEFERRED',
+              deferred: supplier.deferred,
+              pendingBalance: supplier.pendingBalance,
+            },
+          });
+          continue;
+        }
         try {
           const supplierDispatch = await this.dispatchB2bPayouts({
             merchantTransactionReference: settlement.merchantTransactionReference,
             party: 'SUPPLIER',
             amount: supplier.amount,
             supplierMerchantId: supplier.merchantId,
+            balancePayoutAmount: supplier.balancePayoutAmount,
+            payoutBalanceBatchId: supplier.payoutBalanceBatchId,
             escrowFundedAmount: supplier.escrowFundedAmount,
           });
           dispatchResults.push({ party: 'SUPPLIER', supplierMerchantId: supplier.merchantId, result: supplierDispatch });
@@ -188,11 +257,20 @@ export abstract class SettlementPaymentConfirmationBase extends SettlementPayout
       this.logger.error(`[CONFIRMATION][DISPATCH] supplier payout dispatch loop failed for settlement ${settlement.id}: ${error instanceof Error ? error.message : String(error)}`);
     }
     try {
-      if (retailerPayoutAmount > 0) {
+      if (retailerPayoutAmount > 0 && retailerPayout?.deferred) {
+        dispatchResults.push({
+          party: 'RETAILER',
+          result: { success: true, status: 'DEFERRED', deferred: true, pendingBalance: retailerPayout.balanceAmount },
+        });
+      } else if (retailerPayoutAmount > 0 && retailerPayout?.alreadyPaid) {
+        dispatchResults.push({ party: 'RETAILER', result: { success: true, status: 'COMPLETED', skipped: true } });
+      } else if (retailerPayoutAmount > 0) {
         const retailerDispatch = await this.dispatchB2bPayouts({
           merchantTransactionReference: settlement.merchantTransactionReference,
           party: 'RETAILER',
           amount: retailerPayoutAmount,
+          balancePayoutAmount: retailerPayout?.amount,
+          payoutBalanceBatchId: retailerPayout?.batchId,
         });
         dispatchResults.push({ party: 'RETAILER', result: retailerDispatch });
       }
@@ -200,12 +278,49 @@ export abstract class SettlementPaymentConfirmationBase extends SettlementPayout
       this.logger.warn(`[CONFIRMATION][DISPATCH] retailer payout dispatch failed for settlement ${settlement.id}: ${error instanceof Error ? error.message : String(error)}`);
       dispatchResults.push({ party: 'RETAILER', error: error instanceof Error ? error.message : String(error) });
     }
+    const activePayoutCount = allocationPlan.payoutInstructions.length;
+    const hasDispatchErrors = dispatchResults.some((result) => result.error);
+    if (activePayoutCount === 0 && !hasDispatchErrors) {
+      if (existingMetadata.escrowFunding?.payoutSource === 'CENTRAL_ACCOUNT') {
+        await finalizeSettlementPayoutReservation(settlement.id);
+      }
+      const deferredPayouts = allocationPlan.allocations.filter((allocation: any) => allocation.status === 'PENDING_BALANCE');
+      const completedAt = new Date();
+      await this.repository.updateSettlementStatus(settlement.id, 'COMPLETED', {
+        completedAt,
+        metadata: {
+          ...existingMetadata,
+          paymentConfirmation,
+          allocationPlan,
+          outstandingPayoutBalanceCount: deferredPayouts.length,
+          outstandingPayoutBalances: deferredPayouts.map((allocation: any) => ({
+            party: allocation.party,
+            recipientMerchantId: allocation.supplierMerchantId ?? retailerMerchantId,
+            amount: allocation.amount,
+            balance: allocation.pendingBalance,
+            currency: settlement.currency ?? 'KES',
+          })),
+        },
+      });
+      await this.repository.notifyWebhookEvent?.(settlement.id, 'payment.settlement.completed', {
+        payoutBalanceDeferred: deferredPayouts.length > 0,
+        deferredPayoutCount: deferredPayouts.length,
+      });
+      return {
+        success: true,
+        status: deferredPayouts.length > 0 ? 'COMPLETED_WITH_DEFERRED_PAYOUTS' : 'COMPLETED',
+        message: 'Payment confirmation accepted. The settlement is complete; any sub-minimum payouts remain in the recipient payable balance.',
+        settlementId: settlement.id,
+        allocationPlan,
+        dispatchResults,
+      };
+    }
     return {
       success: true,
       status: 'PENDING_PROCESSING',
       message: 'Payment confirmation accepted. The settlement is now processing B2B payout dispatch.',
       settlementId: settlement.id,
-      nextStep: 'Dispatch B2B payouts to supplier and retailer and wait for payout callbacks.',
+      nextStep: 'Wait for payout callbacks to complete the settlement.',
       allocationPlan,
       dispatchResults,
     };

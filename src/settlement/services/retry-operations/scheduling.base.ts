@@ -13,10 +13,35 @@ export abstract class RetrySchedulingBase extends RetryPolicyBase {
         attemptCount: attempt.attemptCount,
         maxRetries: mergedPolicy.maxRetries,
       });
-      await this.prisma.b2BPayoutAttempt.update({
-        where: { id: attempt.id },
-        data: { status: 'FAILED', failureReason: failureReason || 'Max retries exceeded' },
-      });
+      const payoutBalanceBatchId = attempt.metadata && typeof attempt.metadata === 'object'
+        ? (attempt.metadata as Record<string, any>).payoutBalanceBatchId
+        : undefined;
+      if (typeof payoutBalanceBatchId === 'string') {
+        await this.prisma.$transaction(async (tx) => {
+          await tx.b2BPayoutAttempt.update({
+            where: { id: attempt.id },
+            data: { status: 'FAILED', failureReason: failureReason || 'Max retries exceeded' },
+          });
+          const batch = await tx.settlementPayoutBalanceBatch.findUnique({
+            where: { id: payoutBalanceBatchId },
+          });
+          if (batch?.status === 'RESERVED') {
+            await tx.settlementPayoutBalance.update({
+              where: { id: batch.balanceId },
+              data: { reservedAmount: { decrement: batch.amount } },
+            });
+            await tx.settlementPayoutBalanceBatch.update({
+              where: { id: batch.id },
+              data: { status: 'RELEASED' },
+            });
+          }
+        });
+      } else {
+        await this.prisma.b2BPayoutAttempt.update({
+          where: { id: attempt.id },
+          data: { status: 'FAILED', failureReason: failureReason || 'Max retries exceeded' },
+        });
+      }
       return null;
     }
     const schedule = this.calculateNextRetryDelay(attempt.attemptCount, mergedPolicy);

@@ -5,6 +5,10 @@ export abstract class SettlementTransactionManagementBase extends SettlementTran
     return this.transactions.updateTransactionStatus(id, status);
   }
 
+  async completeTransactionsForSettlement(settlementId: string) {
+    return this.transactions.completeTransactionsForSettlement(settlementId);
+  }
+
   async createMultipleTransactions(settlementId: string, items: Array<any>) {
     return this.transactions.createMultipleTransactions(settlementId, items);
   }

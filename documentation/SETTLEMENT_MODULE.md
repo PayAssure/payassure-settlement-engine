@@ -165,13 +165,39 @@ The initiation endpoint validates and persists the settlement record, then retur
 
 ### Platform fee calculation
 
-PayAssure uses a hardcoded fee based on the total sale: 1.5 in the transaction's currency below 150, and 0.8% at or above 150. The fee is calculated as:
+In simple terms, PayAssure keeps a fee from the sale before sending the remaining money to the supplier and retailer. The fee is hardcoded in the application; it is not read from an environment variable:
+
+- Sale total **below 150**: fee is **1.5**.
+- Sale total **150 or more**: fee is **0.8% of the sale total**.
+
+The current implementation compares the numeric total to 150 and expresses the fee in the settlement currency. For KES sales, that means KES 1.50 for a sale below KES 150. The fee is divided between the supplier and retailer portions when both are present:
 
 ```text
 commercialTotal = supplierAmount + retailerAmount
 platformFee = commercialTotal < 150 ? 1.5 : commercialTotal * 0.8 / 100
 supplierDeduction = platformFee / 2
 retailerDeduction = platformFee / 2
+```
+
+#### Fee examples
+
+| Sale total | Calculation | PayAssure fee |
+| ---: | --- | ---: |
+| KES 100 | Below 150: flat fee | KES 1.50 |
+| KES 149 | Below 150: flat fee | KES 1.50 |
+| KES 150 | 150 × 0.8 ÷ 100 | KES 1.20 |
+| KES 200 | 200 × 0.8 ÷ 100 | KES 1.60 |
+
+For a KES 100 sale split equally between supplier and retailer:
+
+```text
+Supplier's amount before fee: KES 50.00
+Retailer's amount before fee: KES 50.00
+PayAssure fee:                 KES 1.50
+Supplier's fee share:          KES 0.75
+Retailer's fee share:          KES 0.75
+Supplier receives:             KES 49.25
+Retailer receives:             KES 49.25
 ```
 
 For KES 200 owed to the supplier and KES 200 retained by the retailer:
@@ -257,6 +283,33 @@ Failure paths use `PROCESSING_FAILED` or `FAILED`.
 ### `POST /settlement/payouts/dispatch`
 
 Dispatches a supplier or retailer payout after successful customer payment confirmation. Payout destinations are loaded from verified onboarding records; the customer payment phone number is never used as a payout destination.
+
+### KES minimum payout and carried balances
+
+KES payouts to suppliers and retailers are sent only when the recipient's accumulated balance reaches KES 11. Smaller amounts are recorded against that recipient and carried forward; exactly KES 11 is eligible for payout. When a later settlement brings the balance to at least KES 11, the accumulated whole-shilling amount is dispatched together. Other currencies are not subject to this minimum.
+
+The settlement and its transactions are marked completed after successful customer payment collection even when a payout remains in the carried balance. The outstanding amount remains recorded separately and is not reported as a successful payout.
+
+#### Small payout examples
+
+Balances are tracked separately for each recipient, party (supplier or retailer), and currency. A supplier's balance is not combined with a retailer's balance.
+
+**Example: two small payments become eligible**
+
+```text
+First settlement owes supplier A:  KES 6.00
+Payout sent:                        No — below KES 11
+Supplier A's recorded balance:     KES 6.00
+
+Next settlement owes supplier A:   KES 5.00
+Accumulated balance:               KES 11.00
+Payout sent:                        Yes — exactly KES 11 is eligible
+Balance after reserving payout:    KES 0.00
+```
+
+If the next settlement instead adds KES 3, the balance becomes KES 9 and remains recorded; no payout is sent yet. When enough later payments bring it to KES 11 or more, PayAssure reserves and dispatches the whole-shilling portion. Any fractional remainder stays in the balance for a later payout. For example, a balance of KES 12.75 dispatches KES 12 and retains KES 0.75.
+
+The steps are: collect and confirm the customer's payment, calculate each recipient's amount, add KES amounts below the minimum to that recipient's carried balance, and dispatch eligible payouts. A pending carried balance does **not** mean the provider has paid the recipient. The payout is marked paid only after a successful provider callback. Failed payouts follow the normal retry process.
 
 ### Payout idempotency and retry
 

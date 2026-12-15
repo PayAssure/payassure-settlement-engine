@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { afterEach, beforeEach, test } from 'node:test';
 import * as assert from 'node:assert/strict';
 import { SettlementService } from './settlement.service';
 import { SettlementRecordRepository } from './repository/settlement/settlement.repository';
@@ -30,6 +30,115 @@ const mockRetryService = {
   getRetryStatistics: async () => ({}),
   getPayoutsDueForRetry: async () => [],
 } as any;
+
+const actualPreparePayoutBalance = (SettlementService.prototype as any).preparePayoutBalance;
+
+beforeEach(() => {
+  (SettlementService.prototype as any).preparePayoutBalance = async (input: { amount: number }) => ({
+    deferred: false,
+    amount: Math.round(input.amount),
+    balanceAmount: input.amount,
+  });
+});
+
+afterEach(() => {
+  (SettlementService.prototype as any).preparePayoutBalance = actualPreparePayoutBalance;
+});
+
+test('KES payout balance carries small amounts forward and reserves at exactly KES 11', async () => {
+  const balances: any[] = [];
+  const accruals: any[] = [];
+  const batches: any[] = [];
+  const tx = {
+    $queryRaw: async () => [],
+    settlementPayoutBalance: {
+      upsert: async ({ where, create }: any) => {
+        const key = where.recipientMerchantId_party_currency;
+        let balance = balances.find((entry) => (
+          entry.recipientMerchantId === key.recipientMerchantId
+          && entry.party === key.party
+          && entry.currency === key.currency
+        ));
+        if (!balance) {
+          balance = { id: `balance-${balances.length + 1}`, ...create, balance: 0, reservedAmount: 0 };
+          balances.push(balance);
+        }
+        return balance;
+      },
+      update: async ({ where, data }: any) => {
+        const balance = balances.find((entry) => entry.id === where.id);
+        for (const field of ['balance', 'reservedAmount']) {
+          const change = data[field];
+          if (change?.increment !== undefined) balance[field] += change.increment;
+          if (change?.decrement !== undefined) balance[field] -= change.decrement;
+        }
+        return balance;
+      },
+      findUniqueOrThrow: async ({ where }: any) => balances.find((entry) => entry.id === where.id),
+    },
+    settlementPayoutBalanceAccrual: {
+      createMany: async ({ data }: any) => {
+        const exists = accruals.some((entry) => (
+          entry.settlementId === data[0].settlementId
+          && entry.party === data[0].party
+          && entry.recipientMerchantId === data[0].recipientMerchantId
+          && entry.currency === data[0].currency
+        ));
+        if (!exists) accruals.push(data[0]);
+        return { count: exists ? 0 : 1 };
+      },
+    },
+    settlementPayoutBalanceBatch: {
+      findUnique: async ({ where }: any) => batches.find((entry) => {
+        const key = where.settlementId_party_recipientMerchantId_currency;
+        return entry.settlementId === key.settlementId
+          && entry.party === key.party
+          && entry.recipientMerchantId === key.recipientMerchantId
+          && entry.currency === key.currency;
+      }) ?? null,
+      create: async ({ data }: any) => {
+        const batch = { id: `batch-${batches.length + 1}`, status: 'RESERVED', ...data };
+        batches.push(batch);
+        return batch;
+      },
+    },
+  };
+  const service = new SettlementService({} as any, mockIdempotencyService, mockRetryService);
+  (service as any).prisma = { $transaction: (operation: (client: any) => Promise<any>) => operation(tx) };
+  const prepare = actualPreparePayoutBalance.bind(service);
+
+  const firstAccrual = await prepare({
+    settlementId: 'settlement-under-minimum-1',
+    party: 'RETAILER',
+    recipientMerchantId: 'retailer-1',
+    currency: 'KES',
+    amount: 6,
+  });
+  const duplicateAccrual = await prepare({
+    settlementId: 'settlement-under-minimum-1',
+    party: 'RETAILER',
+    recipientMerchantId: 'retailer-1',
+    currency: 'KES',
+    amount: 6,
+  });
+  const thresholdReached = await prepare({
+    settlementId: 'settlement-under-minimum-2',
+    party: 'RETAILER',
+    recipientMerchantId: 'retailer-1',
+    currency: 'KES',
+    amount: 5,
+  });
+
+  assert.equal(firstAccrual.deferred, true);
+  assert.equal(firstAccrual.balanceAmount, 6);
+  assert.equal(duplicateAccrual.balanceAmount, 6);
+  assert.equal(thresholdReached.deferred, false);
+  assert.equal(thresholdReached.amount, 11);
+  assert.equal(thresholdReached.balanceAmount, 11);
+  assert.equal(balances[0].reservedAmount, 11);
+  assert.equal(accruals.length, 2);
+  assert.equal(batches.length, 1);
+});
 
 test('DIRECT CASH payout dispatch skips both parties before idempotency and gateway calls', async () => {
   let payoutAttempts = 0;
@@ -662,10 +771,12 @@ test('splitAndAllocateFunds persists payment callback metadata before B2B payout
       updatedMetadata = updates.metadata;
       return { id: 'settlement-split-1', status, ...updates };
     },
+    completeTransactionsForSettlement: async () => ({ count: 0 }),
   };
 
   const service = new SettlementService(repository as any, mockIdempotencyService, mockRetryService);
   (service as any).prisma = { retailerEscrowTransfer: { findUnique: async () => null } };
+  (service as any).resolveRetailerMerchantId = async () => 'retailer-1';
   let dispatchCalled = false;
   (service as any).dispatchB2bPayouts = async () => {
     dispatchCalled = true;
@@ -688,6 +799,85 @@ test('splitAndAllocateFunds persists payment callback metadata before B2B payout
   assert.equal(dispatchCalled, true);
   assert.equal(updatedMetadata.paymentCallback.status, 'SUCCESS');
   assert.equal(updatedMetadata.paymentCallback.providerReference, 'RCP-3001');
+});
+
+test('a sub-KES-11 payout is recorded and completes the collected settlement without dispatch', async () => {
+  const settlement: any = {
+    id: 'settlement-held-payout',
+    status: 'INITIATED',
+    amount: 6,
+    currency: 'KES',
+    businessId: 'retailer-1',
+    reference: 'REF-HELD-PAYOUT',
+    metadata: {
+      settlementPlan: {
+        settlementMode: 'SPLIT',
+        paymentMethod: 'MPESA',
+        supplierPayoutAmount: 6,
+        retailerPayoutAmount: 0,
+        escrowDebitAmount: 0,
+        allocations: [{
+          supplierMerchantId: 'supplier-1',
+          supplierTotalAmount: 6,
+          retailerTotalAmount: 0,
+          platformFee: 0,
+        }],
+        payoutInstructions: [{
+          party: 'SUPPLIER',
+          supplierMerchantId: 'supplier-1',
+          amount: 6,
+          escrowFundedAmount: 0,
+        }],
+      },
+    },
+    paymentPayload: {
+      suppliers: [{
+        supplierMerchantId: 'supplier-1',
+        supplierTotalAmount: 6,
+        retailerTotalAmount: 0,
+        platformFee: 0,
+      }],
+    },
+  };
+  let completedTransactionCount = 0;
+  const repository = {
+    findSettlementByReference: async () => settlement,
+    updateSettlementStatus: async (_id: string, status: string, updates: any) => {
+      settlement.status = status;
+      Object.assign(settlement, updates);
+      return settlement;
+    },
+    completeTransactionsForSettlement: async () => {
+      completedTransactionCount += 1;
+      return { count: 1 };
+    },
+    resolveRetailerMerchantId: async () => 'retailer-1',
+    notifyWebhookEvent: async () => {},
+  };
+  const service = new SettlementService(repository as any, mockIdempotencyService, mockRetryService);
+  (service as any).prisma = { retailerEscrowTransfer: { findUnique: async () => null } };
+  (service as any).resolveRetailerMerchantId = async () => 'retailer-1';
+  (service as any).preparePayoutBalance = async ({ amount }: { amount: number }) => ({
+    deferred: true,
+    amount: 0,
+    balanceAmount: amount,
+  });
+  (service as any).dispatchB2bPayouts = async () => {
+    throw new Error('A payout below KES 11 must not be dispatched');
+  };
+
+  const result = await service.splitAndAllocateFunds({
+    merchantTransactionReference: 'TXN-HELD-PAYOUT',
+    resultCode: 0,
+  } as any);
+
+  assert.equal(result.success, true);
+  assert.equal(result.status, 'COMPLETED_WITH_DEFERRED_PAYOUTS');
+  assert.equal(settlement.status, 'COMPLETED');
+  assert.equal(result.splitRecord.expectedPayoutCount, 0);
+  assert.equal(result.splitRecord.payoutBalances[0].balance, 6);
+  assert.equal(settlement.metadata.outstandingPayoutBalances[0].amount, 6);
+  assert.equal(completedTransactionCount, 1);
 });
 
 test('splitAndAllocateFunds waits for the customer MPESA callback in mixed cash funding', async () => {
@@ -715,6 +905,7 @@ test('splitAndAllocateFunds waits for the customer MPESA callback in mixed cash 
   };
   const service = new SettlementService(repository as any, mockIdempotencyService, mockRetryService);
   (service as any).prisma = { retailerEscrowTransfer: { findUnique: async () => null } };
+  (service as any).resolveRetailerMerchantId = async () => 'retailer-1';
   (service as any).dispatchB2bPayouts = async () => {
     dispatchCalled = true;
     return { success: true };
@@ -750,6 +941,7 @@ test('splitAndAllocateFunds dispatches central-account payouts for cash with a D
       },
     }),
     updateSettlementStatus: async (_id: string, status: string, updates: any) => ({ id: 'settlement-cash-direct', status, ...updates }),
+    completeTransactionsForSettlement: async () => ({ count: 0 }),
   };
   const service = new SettlementService(repository as any, mockIdempotencyService, mockRetryService);
   (service as any).prisma = {
@@ -951,6 +1143,68 @@ test('failed supplier payout releases the parent escrow reservation without debi
   assert.equal(parentSettlement.metadata.escrowFunding.debitedAmount, 0);
 });
 
+test('held supplier payouts debit the reserved escrow amount into the carried payable balance', async () => {
+  const settlement: any = {
+    id: 'settlement-held-escrow',
+    status: 'PROCESSING',
+    metadata: {
+      settlementPlan: { platformFeeAmount: 1 },
+      escrowFunding: { payoutSource: 'CENTRAL_ACCOUNT', transferId: 'transfer-held-escrow' },
+      splitRecords: [{
+        expectedPayoutCount: 0,
+        allocations: {
+          suppliers: [{
+            merchantId: 'supplier-held',
+            amount: 10,
+            status: 'PENDING_BALANCE',
+            escrowFundedAmount: 10,
+          }],
+        },
+      }],
+    },
+  };
+  const transfer: any = {
+    id: 'transfer-held-escrow',
+    settlementId: settlement.id,
+    retailerMerchantId: 'retailer-held',
+    retailerEscrowFloatId: 'float-held',
+    amount: 11,
+    status: 'BALANCE_VERIFIED',
+  };
+  const tx: any = {
+    settlement: {
+      findUnique: async () => settlement,
+      update: async ({ data }: any) => {
+        Object.assign(settlement, data);
+        return settlement;
+      },
+    },
+    b2BPayoutAttempt: { findMany: async () => [] },
+    retailerEscrowTransfer: {
+      findUnique: async () => transfer,
+      updateMany: async ({ where, data }: any) => {
+        if (transfer.id !== where.id || transfer.status !== where.status) return { count: 0 };
+        Object.assign(transfer, data);
+        return { count: 1 };
+      },
+      aggregate: async ({ where }: any) => ({
+        _sum: where.status === 'SUCCEEDED' ? { debitedAmount: 0 } : { amount: 0 },
+      }),
+    },
+    retailerEscrowFloat: { findUnique: async () => ({ id: 'float-held', currency: 'KES' }) },
+    retailerEscrowFloatDeposit: { aggregate: async () => ({ _sum: { amount: 100 } }) },
+  };
+
+  const result = await finalizeSettlementPayoutReservationInTransaction(tx, settlement.id);
+
+  assert.equal(result.finalized, true);
+  assert.equal(result.status, 'SUCCEEDED');
+  assert.equal(result.debitedAmount, 11);
+  assert.equal(transfer.status, 'SUCCEEDED');
+  assert.equal(Number(transfer.debitedAmount), 11);
+  assert.equal(settlement.status, 'COMPLETED');
+});
+
 test('handlePaymentCallback transitions a settlement into pending processing using participant payout records instead of payer payload details', async () => {
   let updatedStatus: any = null;
   let updatedPayload: any = null;
@@ -1086,6 +1340,7 @@ test('confirmSettlementPayment records a customer payment confirmation and marks
       updatedPayload = updates;
       return { id: 'settlement-4', status, ...updates };
     },
+    completeTransactionsForSettlement: async () => ({ count: 0 }),
   };
 
   const service = new SettlementService(repository as any, mockIdempotencyService, mockRetryService);
@@ -1104,8 +1359,8 @@ test('confirmSettlementPayment records a customer payment confirmation and marks
   } as any);
 
   assert.equal(response.success, true);
-  assert.equal(response.status, 'PENDING_PROCESSING');
-  assert.equal(updatedStatus, 'PENDING_PROCESSING');
+  assert.equal(response.status, 'COMPLETED');
+  assert.equal(updatedStatus, 'COMPLETED');
   assert.equal(updatedPayload.metadata.paymentConfirmation.status, 'PAID');
   assert.equal(updatedPayload.metadata.paymentConfirmation.providerReference.receiptNumber, 'RCPT-001');
   assert.equal(response.allocationPlan.allocations[0].party, 'RETAILER');
@@ -1127,6 +1382,7 @@ test('confirmSettlementPayment accepts a paid confirmation payload', async () =>
       },
     }),
     updateSettlementStatus: async () => ({ id: 'settlement-5' }),
+    completeTransactionsForSettlement: async () => ({ count: 0 }),
   };
 
   const service = new SettlementService(repository as any, mockIdempotencyService, mockRetryService);
@@ -1141,7 +1397,64 @@ test('confirmSettlementPayment accepts a paid confirmation payload', async () =>
   } as any);
 
   assert.equal(response.success, true);
-  assert.equal(response.status, 'PENDING_PROCESSING');
+  assert.equal(response.status, 'COMPLETED');
+});
+
+test('payment confirmation completes settlement while carrying a supplier payout below KES 11', async () => {
+  const settlement: any = {
+    id: 'settlement-confirmation-held',
+    status: 'INITIATED',
+    amount: 6,
+    currency: 'KES',
+    merchantTransactionReference: 'TXN-CONFIRMATION-HELD',
+    metadata: {},
+    paymentPayload: {
+      paymentMethod: { type: 'MPESA', provider: 'Safaricom' },
+      suppliers: [{
+        supplierMerchantId: 'supplier-confirmation-held',
+        supplierTotalAmount: 6,
+        retailerTotalAmount: 0,
+      }],
+    },
+  };
+  const repository = {
+    findSettlementById: async () => settlement,
+    updateSettlementStatus: async (_id: string, status: string, updates: any) => {
+      settlement.status = status;
+      Object.assign(settlement, updates);
+      return settlement;
+    },
+    completeTransactionsForSettlement: async () => ({ count: 1 }),
+    notifyWebhookEvent: async () => {},
+  };
+  const service = new SettlementService(repository as any, mockIdempotencyService, mockRetryService);
+  (service as any).resolveRetailerMerchantId = async () => 'retailer-confirmation-held';
+  (service as any).resolveB2bRecipient = async () => ({
+    type: 'MPESA',
+    provider: 'Safaricom',
+    phoneNumber: '254700000000',
+  });
+  (service as any).preparePayoutBalance = async ({ amount }: { amount: number }) => ({
+    deferred: true,
+    amount: 0,
+    balanceAmount: amount,
+  });
+  (service as any).dispatchB2bPayouts = async () => {
+    throw new Error('A payout below KES 11 must not be dispatched');
+  };
+
+  const response = await service.confirmSettlementPayment({
+    settlementId: settlement.id,
+    status: 'PAID',
+    provider: 'MPESA',
+  } as any);
+
+  assert.equal(response.success, true);
+  assert.equal(response.status, 'COMPLETED_WITH_DEFERRED_PAYOUTS');
+  assert.equal(settlement.status, 'COMPLETED');
+  assert.equal(response.allocationPlan.payoutInstructions.length, 0);
+  assert.equal(response.allocationPlan.allocations[0].status, 'PENDING_BALANCE');
+  assert.equal(settlement.metadata.outstandingPayoutBalances[0].amount, 6);
 });
 
 test('PaymentRecordService resolves the merchant reference from the saved callback lookup when the gateway payload is missing it', async () => {
@@ -1375,10 +1688,12 @@ test('splitAndAllocateFunds returns failed status when both payout dispatches er
       },
     }),
     updateSettlementStatus: async () => ({ id: 'settlement-fail-1' }),
+    completeTransactionsForSettlement: async () => ({ count: 0 }),
   };
 
   const service = new SettlementService(repository as any, mockIdempotencyService, mockRetryService);
   (service as any).prisma = { retailerEscrowTransfer: { findUnique: async () => null } };
+  (service as any).resolveRetailerMerchantId = async () => 'retailer-1';
   (service as any).dispatchB2bPayouts = async () => {
     throw new Error('B2B gateway unavailable');
   };
@@ -1497,4 +1812,134 @@ test('handleB2bPayoutCallback updates allocation status and records callback', a
   assert.equal(settlement.status, 'COMPLETED');
   assert.equal(settlement.metadata.allocationPlan.allocations[0].status, 'SUCCESSFUL');
   assert.equal(settlement.metadata.payoutCallbacks.length, 1);
+});
+
+test('successful payout callback clears the reserved recipient balance', async () => {
+  const attempt: any = {
+    id: 'attempt-balance-1',
+    settlementId: 'settlement-balance-1',
+    payoutReference: 'payout-balance-1',
+    party: 'RETAILER',
+    recipientMerchantId: 'retailer-balance-1',
+    amount: 11,
+    status: 'SUBMITTED',
+    metadata: { payoutBalanceBatchId: 'payout-balance-batch-1' },
+  };
+  const balance: any = { id: 'payout-balance-1', balance: 11, reservedAmount: 11 };
+  const batch: any = { id: 'payout-balance-batch-1', balanceId: balance.id, amount: 11, status: 'RESERVED' };
+  const settlement: any = {
+    id: 'settlement-balance-1',
+    status: 'PROCESSING',
+    metadata: { splitRecords: [{ expectedPayoutCount: 1 }] },
+  };
+  const tx: any = {
+    b2BPayoutAttempt: {
+      findUnique: async () => attempt,
+      updateMany: async ({ where, data }: any) => {
+        if (attempt.status !== where.status) return { count: 0 };
+        Object.assign(attempt, data);
+        return { count: 1 };
+      },
+      findMany: async () => [{ status: attempt.status }],
+    },
+    settlementPayoutBalanceBatch: {
+      findUnique: async () => batch,
+      update: async ({ data }: any) => {
+        Object.assign(batch, data);
+        return batch;
+      },
+    },
+    settlementPayoutBalance: {
+      update: async ({ data }: any) => {
+        balance.balance -= data.balance.decrement;
+        balance.reservedAmount -= data.reservedAmount.decrement;
+        return balance;
+      },
+    },
+    settlement: {
+      findUnique: async () => settlement,
+      update: async ({ data }: any) => {
+        Object.assign(settlement, data);
+        return settlement;
+      },
+    },
+  };
+  const service = new SettlementService({} as any, {
+    ...mockIdempotencyService,
+    getPayoutAttemptByReference: async () => attempt,
+  } as any, mockRetryService);
+  (service as any).prisma = { $transaction: (operation: (client: any) => Promise<any>) => operation(tx) };
+
+  const result = await service.handleB2bPayoutCallback({ reference: attempt.payoutReference, ResultCode: 0 });
+
+  assert.equal(result.status, 'SUCCESSFUL');
+  assert.equal(balance.balance, 0);
+  assert.equal(balance.reservedAmount, 0);
+  assert.equal(batch.status, 'PAID');
+});
+
+test('KES carry-forward uses separate balances for each payout recipient', async () => {
+  const balances: any[] = [];
+  const accruals: any[] = [];
+  const tx = {
+    $queryRaw: async () => [],
+    settlementPayoutBalance: {
+      upsert: async ({ where, create }: any) => {
+        const key = where.recipientMerchantId_party_currency;
+        let balance = balances.find((entry) => (
+          entry.recipientMerchantId === key.recipientMerchantId
+          && entry.party === key.party
+          && entry.currency === key.currency
+        ));
+        if (!balance) {
+          balance = { id: `balance-${balances.length + 1}`, ...create, balance: 0, reservedAmount: 0 };
+          balances.push(balance);
+        }
+        return balance;
+      },
+      update: async ({ where, data }: any) => {
+        const balance = balances.find((entry) => entry.id === where.id);
+        if (data.balance?.increment !== undefined) balance.balance += data.balance.increment;
+        if (data.reservedAmount?.increment !== undefined) balance.reservedAmount += data.reservedAmount.increment;
+        return balance;
+      },
+      findUniqueOrThrow: async ({ where }: any) => balances.find((entry) => entry.id === where.id),
+    },
+    settlementPayoutBalanceAccrual: {
+      createMany: async ({ data }: any) => {
+        const duplicate = accruals.some((entry) => entry.settlementId === data[0].settlementId);
+        if (duplicate) return { count: 0 };
+        accruals.push(data[0]);
+        return { count: 1 };
+      },
+    },
+    settlementPayoutBalanceBatch: {
+      findUnique: async () => null,
+      create: async () => {
+        throw new Error('No payout batch should be created below KES 11');
+      },
+    },
+  };
+  const service = new SettlementService({} as any, mockIdempotencyService, mockRetryService);
+  (service as any).prisma = { $transaction: (operation: (client: any) => Promise<any>) => operation(tx) };
+  const prepare = actualPreparePayoutBalance.bind(service);
+
+  await prepare({
+    settlementId: 'settlement-supplier-small',
+    party: 'SUPPLIER',
+    recipientMerchantId: 'supplier-1',
+    currency: 'KES',
+    amount: 6,
+  });
+  await prepare({
+    settlementId: 'settlement-retailer-small',
+    party: 'RETAILER',
+    recipientMerchantId: 'retailer-1',
+    currency: 'KES',
+    amount: 6,
+  });
+
+  assert.equal(balances.length, 2);
+  assert.equal(balances.find((balance) => balance.party === 'SUPPLIER').balance, 6);
+  assert.equal(balances.find((balance) => balance.party === 'RETAILER').balance, 6);
 });
