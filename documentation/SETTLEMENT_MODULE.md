@@ -165,17 +165,12 @@ The initiation endpoint validates and persists the settlement record, then retur
 
 ### Platform fee calculation
 
-Configure the fee on the server:
-
-```env
-PAYASSURE_PLATFORM_FEE_RATE=0.8
-```
-
-The value is a percentage. PayAssure calculates:
+PayAssure uses a hardcoded percentage based on the total sale: 1% below 150 and 0.8% at or above 150 in the transaction's currency. The fee is calculated as:
 
 ```text
 commercialTotal = supplierAmount + retailerAmount
-platformFee = commercialTotal * PAYASSURE_PLATFORM_FEE_RATE / 100
+feeRate = commercialTotal < 150 ? 1 : 0.8
+platformFee = commercialTotal * feeRate / 100
 supplierDeduction = platformFee / 2
 retailerDeduction = platformFee / 2
 ```

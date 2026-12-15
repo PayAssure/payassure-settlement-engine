@@ -256,52 +256,56 @@ test('accepts a simplified supplier-only settlement payload without item details
   console.log('step 1 passed: simplified supplier summary payload is accepted');
 });
 
-test('accepts the canonical mixed payment payload and calculates allocations server-side', async () => {
+test('accepts the canonical mixed payment payload and ignores environment fee configuration', async () => {
   const previousFeeRate = process.env.PAYASSURE_PLATFORM_FEE_RATE;
-  process.env.PAYASSURE_PLATFORM_FEE_RATE = '0.8';
+  process.env.PAYASSURE_PLATFORM_FEE_RATE = '5';
 
-  const dto = plainToInstance(InitiateSettlementDto, {
-    merchantId: 'pay_retailer_001',
-    merchantTransactionReference: 'TXN-CANONICAL-001',
-    amount: 400,
-    currency: 'KES',
-    payment: {
-      methods: [
-        { type: 'CASH', amount: 160 },
-        { type: 'MPESA', amount: 240, phoneNumber: '254791614036' },
+  try {
+    const dto = plainToInstance(InitiateSettlementDto, {
+      merchantId: 'pay_retailer_001',
+      merchantTransactionReference: 'TXN-CANONICAL-001',
+      amount: 400,
+      currency: 'KES',
+      payment: {
+        methods: [
+          { type: 'CASH', amount: 160 },
+          { type: 'MPESA', amount: 240, phoneNumber: '254791614036' },
+        ],
+      },
+      items: [
+        { supplierMerchantId: 'SUP-1001', itemReference: 'ITEM-001', supplierAmount: 200, retailerAmount: 200 },
       ],
-    },
-    items: [
-      { supplierMerchantId: 'SUP-1001', itemReference: 'ITEM-001', supplierAmount: 200, retailerAmount: 200 },
-    ],
-    metadata: { branchId: 'BR-01', invoiceReference: 'INV-001' },
-  });
+      metadata: { branchId: 'BR-01', invoiceReference: 'INV-001' },
+    });
 
-  const errors = await validate(dto);
-  assert.equal(errors.length, 0, 'expected canonical mixed payment payload to pass DTO validation');
+    const errors = await validate(dto);
+    assert.equal(errors.length, 0, 'expected canonical mixed payment payload to pass DTO validation');
 
-  const normalized = normalizeCanonicalSettlement(dto);
-  assert.equal(normalized.totalAmount, 400);
-  assert.equal(normalized.settlementMethod, 'MIXED');
-  assert.equal(normalized.paymentMethods?.[0].provider, 'ESCROW');
-  assert.equal(normalized.suppliers?.[0].supplierTotalAmount, 198);
-  assert.equal(normalized.suppliers?.[0].retailerTotalAmount, 198);
-  assert.equal(normalized.suppliers?.[0].platformFee, 4);
-  assert.equal(normalized.metadata?.invoiceReference, 'INV-001');
-  assert.equal((normalized as any).idempotencyKey, undefined);
-  assert.equal((normalized as any).orderReference, undefined);
-  assert.equal((normalized as any).references, undefined);
-
-  if (previousFeeRate === undefined) {
-    delete process.env.PAYASSURE_PLATFORM_FEE_RATE;
-  } else {
-    process.env.PAYASSURE_PLATFORM_FEE_RATE = previousFeeRate;
+    const normalized = normalizeCanonicalSettlement(dto);
+    assert.equal(normalized.totalAmount, 400);
+    assert.equal(normalized.settlementMethod, 'MIXED');
+    assert.equal(normalized.paymentMethods?.[0].provider, 'ESCROW');
+    assert.equal(normalized.suppliers?.[0].supplierTotalAmount, 198);
+    assert.equal(normalized.suppliers?.[0].retailerTotalAmount, 198);
+    assert.equal(normalized.suppliers?.[0].platformFee, 4);
+    assert.equal(normalized.metadata?.calculatedAllocation?.platformFeeRate, 0.8);
+    assert.equal(normalized.metadata?.invoiceReference, 'INV-001');
+    assert.equal((normalized as any).idempotencyKey, undefined);
+    assert.equal((normalized as any).orderReference, undefined);
+    assert.equal((normalized as any).references, undefined);
+  } finally {
+    if (previousFeeRate === undefined) {
+      delete process.env.PAYASSURE_PLATFORM_FEE_RATE;
+    } else {
+      process.env.PAYASSURE_PLATFORM_FEE_RATE = previousFeeRate;
+    }
   }
+
 });
 
-test('canonical fees use 0.8 percent and retain fractional KES allocations as platform fee', () => {
+test('canonical fees use 1 percent below KES 150 and retain fractional allocations as platform fee', () => {
   const previousFeeRate = process.env.PAYASSURE_PLATFORM_FEE_RATE;
-  delete process.env.PAYASSURE_PLATFORM_FEE_RATE;
+  process.env.PAYASSURE_PLATFORM_FEE_RATE = '5';
 
   const dto = plainToInstance(InitiateSettlementDto, {
     merchantId: 'pay_retailer_001',
@@ -320,7 +324,7 @@ test('canonical fees use 0.8 percent and retain fractional KES allocations as pl
   try {
     const normalized = normalizeCanonicalSettlement(dto);
     const supplier = normalized.suppliers?.[0];
-    assert.equal(normalized.metadata?.calculatedAllocation?.platformFeeRate, 0.8);
+    assert.equal(normalized.metadata?.calculatedAllocation?.platformFeeRate, 1);
     assert.equal(supplier?.supplierTotalAmount, 5);
     assert.equal(supplier?.retailerTotalAmount, 93);
     assert.equal(supplier?.items?.[0].supplierAmount, 5);
