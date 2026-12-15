@@ -9,3 +9,6 @@ coverage
 privatekey.pem
 *.pem
 *.key
+
+# Local database backups
+backups/
