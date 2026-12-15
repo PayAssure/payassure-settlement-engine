@@ -1,7 +1,9 @@
 import { roundMoney } from './round-money';
 
 export function applyCanonicalPlatformFees(suppliers: any[], totalAmount: number) {
-  const configuredFeeRate = totalAmount < 150 ? 1 : 0.8;
+  const isFlatFee = totalAmount < 150;
+  const configuredFeeRate = isFlatFee ? null : 0.8;
+  const configuredFeeAmount = isFlatFee ? 1.5 : null;
   const hasSplitAllocations = suppliers.some(
     (supplier) => supplier.supplierMerchantId != null && String(supplier.supplierMerchantId).trim().length > 0,
   );
@@ -11,10 +13,11 @@ export function applyCanonicalPlatformFees(suppliers: any[], totalAmount: number
       supplierFeeShare: 0,
       retailerFeeShare: 0,
       configuredFeeRate,
+      configuredFeeAmount,
     };
   }
 
-  const calculatedPlatformFee = roundMoney(totalAmount * configuredFeeRate / 100);
+  const calculatedPlatformFee = configuredFeeAmount ?? roundMoney(totalAmount * (configuredFeeRate ?? 0) / 100);
   const supplierFeeShare = roundMoney(calculatedPlatformFee / 2);
   const retailerFeeShare = roundMoney(calculatedPlatformFee - supplierFeeShare);
   const supplierCommercialTotal = suppliers.reduce((sum, supplier) => sum + supplier.supplierTotalAmount, 0);
@@ -40,15 +43,17 @@ export function applyCanonicalPlatformFees(suppliers: any[], totalAmount: number
       const retailerItemShare = retailerItemTotal > 0 ? item.retailerAmount / retailerItemTotal : 0;
       const netSupplierAmount = roundMoney(Number(item.supplierAmount ?? 0) - supplierDeduction * supplierItemShare);
       const netRetailerAmount = roundMoney(Number(item.retailerAmount ?? 0) - retailerDeduction * retailerItemShare);
-      item.supplierAmount = Math.floor(netSupplierAmount + Number.EPSILON);
-      item.retailerAmount = Math.floor(netRetailerAmount + Number.EPSILON);
+      item.supplierAmount = isFlatFee ? netSupplierAmount : Math.floor(netSupplierAmount + Number.EPSILON);
+      item.retailerAmount = isFlatFee ? netRetailerAmount : Math.floor(netRetailerAmount + Number.EPSILON);
       supplierAmount += item.supplierAmount;
       retailerAmount += item.retailerAmount;
-      fractionalRemainder = roundMoney(
-        fractionalRemainder
-          + netSupplierAmount - item.supplierAmount
-          + netRetailerAmount - item.retailerAmount,
-      );
+      if (!isFlatFee) {
+        fractionalRemainder = roundMoney(
+          fractionalRemainder
+            + netSupplierAmount - item.supplierAmount
+            + netRetailerAmount - item.retailerAmount,
+        );
+      }
     }
 
     supplier.supplierTotalAmount = supplierAmount;
@@ -73,5 +78,6 @@ export function applyCanonicalPlatformFees(suppliers: any[], totalAmount: number
     supplierFeeShare,
     retailerFeeShare,
     configuredFeeRate,
+    configuredFeeAmount,
   };
 }

@@ -303,7 +303,7 @@ test('accepts the canonical mixed payment payload and ignores environment fee co
 
 });
 
-test('canonical fees use 1 percent below KES 150 and retain fractional allocations as platform fee', () => {
+test('canonical fees use a flat 1.5 below 150 and retain fractional allocations as platform fee', () => {
   const previousFeeRate = process.env.PAYASSURE_PLATFORM_FEE_RATE;
   process.env.PAYASSURE_PLATFORM_FEE_RATE = '5';
 
@@ -324,12 +324,15 @@ test('canonical fees use 1 percent below KES 150 and retain fractional allocatio
   try {
     const normalized = normalizeCanonicalSettlement(dto);
     const supplier = normalized.suppliers?.[0];
-    assert.equal(normalized.metadata?.calculatedAllocation?.platformFeeRate, 1);
-    assert.equal(supplier?.supplierTotalAmount, 5);
-    assert.equal(supplier?.retailerTotalAmount, 93);
-    assert.equal(supplier?.items?.[0].supplierAmount, 5);
-    assert.equal(supplier?.items?.[0].retailerAmount, 93);
-    assert.equal(supplier?.platformFee, 2);
+    assert.equal(normalized.metadata?.calculatedAllocation?.platformFeeRate, null);
+    assert.equal(normalized.metadata?.calculatedAllocation?.platformFeeAmount, 1.5);
+    assert.equal(normalized.metadata?.calculatedAllocation?.supplierFeeShare, 0.75);
+    assert.equal(normalized.metadata?.calculatedAllocation?.retailerFeeShare, 0.75);
+    assert.equal(supplier?.supplierTotalAmount, 5.25);
+    assert.equal(supplier?.retailerTotalAmount, 93.25);
+    assert.equal(supplier?.items?.[0].supplierAmount, 5.25);
+    assert.equal(supplier?.items?.[0].retailerAmount, 93.25);
+    assert.equal(supplier?.platformFee, 1.5);
     assert.equal(supplier?.supplierTotalAmount + supplier?.retailerTotalAmount + supplier?.platformFee, 100);
   } finally {
     if (previousFeeRate === undefined) {

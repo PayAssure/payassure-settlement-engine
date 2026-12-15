@@ -551,7 +551,7 @@ Base path: /settlement
 - The retailer POS/ERP sends `supplierAmount` and `retailerAmount` because it owns the commercial transaction facts.
 - `merchantTransactionReference` is the only idempotency reference and is unique per retailer.
 - The merchant does not send `platformFee`, provider names, callback URLs, or authoritative transaction timestamps.
-- PayAssure applies a hardcoded percentage based on the total sale: 1% below 150 and 0.8% at or above 150 in the transaction's currency. The fee is deducted equally from the supplier and retailer allocations. For example, KES 200 + KES 200 produces a KES 3.20 fee, so both parties receive KES 198.40.
+- PayAssure applies a hardcoded fee based on the total sale: 1.5 in the transaction's currency below 150, and 0.8% of the total at or above 150. The fee is deducted equally from the supplier and retailer allocations. For example, KES 200 + KES 200 produces a KES 3.20 fee, so both parties receive KES 198.40.
 - PayAssure resolves the merchant callback from onboarding configuration and generates server timestamps.
 - The existing legacy fields remain accepted during migration, but new integrations should use this canonical shape.
 - Example request:

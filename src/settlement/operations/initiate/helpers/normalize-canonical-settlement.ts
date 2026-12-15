@@ -50,6 +50,7 @@ export function normalizeCanonicalSettlement(data: InitiateSettlementDto): Initi
         retailerFeeShare: fee.retailerFeeShare,
         platformFee: fee.platformFee,
         platformFeeRate: fee.configuredFeeRate,
+        platformFeeAmount: fee.configuredFeeAmount,
       },
     },
   };
