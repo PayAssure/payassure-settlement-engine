@@ -9,28 +9,41 @@ export abstract class OnbordingsProfileStatusBase extends OnbordingsRepositoryCo
       where: { id },
       include: { integrations: { orderBy: { createdAt: 'desc' }, take: 1 } },
     });
-    if (!participant || participant.status === ParticipantStatus.REJECTED) return participant;
+    if (!participant) return participant;
 
     const payment = participant.payment as { status?: string; isVerified?: boolean } | null;
     const integration = participant.integrations?.[0];
-    const profileComplete = this.getStatusForProfile(
-      participant as unknown as Partial<CreateOnboardingDto>,
-    ) === ParticipantStatus.DOCUMENTS_SUBMITTED;
     const paymentVerified = payment?.status === 'VERIFIED' || payment?.isVerified === true;
     const credentialsGenerated = Boolean(integration?.apiKey && integration?.apiSecret);
 
-    if (!profileComplete || !paymentVerified || !credentialsGenerated) return participant;
-
-    if (participant.status !== ParticipantStatus.ACTIVE && participant.status !== ParticipantStatus.LIVE) {
-      await this.prisma.onboardingParticipant.update({
-        where: { id },
-        data: { status: ParticipantStatus.ACTIVE },
-      });
-    }
-    if (integration && !integration.isActive) {
+    if (integration && integration.isActive !== credentialsGenerated) {
       await this.prisma.integration.update({
         where: { id: integration.id },
-        data: { isActive: true },
+        data: { isActive: credentialsGenerated },
+      });
+    }
+
+    if (participant.status !== ParticipantStatus.REJECTED && paymentVerified && credentialsGenerated) {
+      if (participant.status !== ParticipantStatus.ACTIVE && participant.status !== ParticipantStatus.LIVE) {
+        await this.prisma.onboardingParticipant.update({
+          where: { id },
+          data: { status: ParticipantStatus.ACTIVE },
+        });
+      }
+    } else if (participant.status === ParticipantStatus.ACTIVE) {
+      await this.prisma.onboardingParticipant.update({
+        where: { id },
+        data: {
+          status: this.getStatusForProfile({
+            participantType: participant.participantType,
+            businessName: participant.businessName,
+            contactName: participant.contactName ?? undefined,
+            email: participant.email ?? undefined,
+            phoneNumber: participant.phoneNumber ?? undefined,
+            settlementMethod: participant.settlementMethod ?? undefined,
+            settlementAccount: participant.settlementAccount ?? undefined,
+          }),
+        },
       });
     }
 

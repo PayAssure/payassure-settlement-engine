@@ -20,8 +20,15 @@ export class AuthResponseDto {
   profileComplete!: boolean;
 
   @ApiProperty({
-    example: 'Your profile is incomplete. Please finish onboarding to get API keys access.',
-    description: 'Guidance shown to the user when onboarding is still required.',
+    example: ['phone number', 'settlement account'],
+    description: 'Required onboarding details that are missing or blank.',
+    type: [String],
+  })
+  incompleteFields!: string[];
+
+  @ApiProperty({
+    example: 'Your profile is incomplete. Missing required details: phone number, settlement account.',
+    description: 'Guidance identifying the required onboarding details that are missing.',
   })
   message!: string;
 

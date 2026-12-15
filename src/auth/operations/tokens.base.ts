@@ -17,6 +17,7 @@ export abstract class AuthTokensBase extends AuthProfileBase {
       accessToken,
       refreshToken,
       profileComplete: profileStatus.profileComplete,
+      incompleteFields: profileStatus.incompleteFields,
       message: profileStatus.message,
       user: {
         id: user.id,

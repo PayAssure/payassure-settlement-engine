@@ -1,5 +1,5 @@
 import { NotFoundException } from '@nestjs/common';
-import { ParticipantStatus, Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import { UpdateOnboardingDto } from '../dto/update-onboarding.dto';
 import { OnbordingsParticipantReadsBase } from './participant-reads.base';
 
@@ -33,10 +33,7 @@ export abstract class OnbordingsParticipantUpdatesBase extends OnbordingsPartici
       },
       include: { integrations: { orderBy: { createdAt: 'desc' }, take: 1 } },
     });
-    await this.prisma.integration.updateMany({
-      where: { participantId: id },
-      data: { isActive: nextStatus === ParticipantStatus.DOCUMENTS_SUBMITTED },
-    });
+    await this.activateParticipantIfReady(id);
     return this.findParticipantById(participant.id);
   }
 
@@ -53,10 +50,12 @@ export abstract class OnbordingsParticipantUpdatesBase extends OnbordingsPartici
   async updatePayment(id: string, payment: any) {
     const participant = await this.prisma.onboardingParticipant.findUnique({ where: { id } });
     if (!participant) throw new NotFoundException('Participant not found');
-    return this.prisma.onboardingParticipant.update({
+    const updatedParticipant = await this.prisma.onboardingParticipant.update({
       where: { id },
       data: { payment: payment as Prisma.InputJsonValue },
       include: { integrations: { orderBy: { createdAt: 'desc' }, take: 1 } },
     });
+    await this.activateParticipantIfReady(id);
+    return this.findParticipantById(updatedParticipant.id);
   }
 }

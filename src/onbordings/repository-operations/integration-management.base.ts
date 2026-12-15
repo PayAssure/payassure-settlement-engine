@@ -1,7 +1,5 @@
 import { NotFoundException } from '@nestjs/common';
-import { ParticipantStatus } from '@prisma/client';
 import { CreateIntegrationDto } from '../dto/create-integration.dto';
-import { CreateOnboardingDto } from '../dto/create-onboarding.dto';
 import { OnbordingsPaymentActivationBase } from './payment-activation.base';
 
 export abstract class OnbordingsIntegrationManagementBase extends OnbordingsPaymentActivationBase {
@@ -22,7 +20,7 @@ export abstract class OnbordingsIntegrationManagementBase extends OnbordingsPaym
         apiSecretHash: this.hashSecret(apiSecret),
         environment: data.environment ?? 'production',
         webhookUrl: data.webhookUrl,
-        isActive: this.getStatusForProfile(participant as unknown as Partial<CreateOnboardingDto>) === ParticipantStatus.DOCUMENTS_SUBMITTED,
+        isActive: true,
       },
     });
     await this.activateParticipantIfReady(id);
@@ -40,6 +38,7 @@ export abstract class OnbordingsIntegrationManagementBase extends OnbordingsPaym
         apiSecret,
         apiKeyHash: this.hashSecret(apiKey),
         apiSecretHash: this.hashSecret(apiSecret),
+        isActive: true,
       },
     });
     await this.activateParticipantIfReady(integration.participantId);

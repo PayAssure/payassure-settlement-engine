@@ -25,44 +25,31 @@ export abstract class AuthOnboardingAccessBase extends AuthUserManagementBase {
       return;
     }
 
-    const requiredFields = [
-      participant.participantType,
-      participant.businessName,
-      participant.contactName,
-      participant.email,
-      participant.phoneNumber,
-      participant.settlementMethod,
-      participant.settlementAccount,
-    ];
-
-    const profileComplete = requiredFields.every((value) =>
-      typeof value === 'string' ? value.trim().length > 0 : Boolean(value),
-    );
-
-    if (!profileComplete) {
-      return;
-    }
-
     const payment = participant.payment as any;
     const paymentVerified = payment?.status === 'VERIFIED' || payment?.isVerified === true;
-    if (!paymentVerified) {
-      return;
-    }
-
-    const existingIntegration = participant.integrations?.[0];
+    const integration = participant.integrations?.[0];
+    const credentialsGenerated = Boolean(integration?.apiKey && integration?.apiSecret);
     if (
-      !existingIntegration?.apiKey
-      || !existingIntegration.apiSecret
-      || participant.status === ParticipantStatus.REJECTED
-      || participant.status === ParticipantStatus.LIVE
-      || participant.status === ParticipantStatus.ACTIVE
+      integration
+      && integration.isActive !== credentialsGenerated
     ) {
-      return;
+      await this.prisma.integration.update({
+        where: { id: integration.id },
+        data: { isActive: credentialsGenerated },
+      });
     }
 
-    await this.prisma.onboardingParticipant.update({
-      where: { id: participant.id },
-      data: { status: ParticipantStatus.ACTIVE },
-    });
+    if (
+      paymentVerified
+      && credentialsGenerated
+      && participant.status !== ParticipantStatus.REJECTED
+      && participant.status !== ParticipantStatus.LIVE
+      && participant.status !== ParticipantStatus.ACTIVE
+    ) {
+      await this.prisma.onboardingParticipant.update({
+        where: { id: participant.id },
+        data: { status: ParticipantStatus.ACTIVE },
+      });
+    }
   }
 }

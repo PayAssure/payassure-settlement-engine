@@ -113,7 +113,16 @@ test('login issues access tokens for 3 minutes and refresh tokens for 30 minutes
   const repository = {
     findByIdentifier: async (identifier: string) => (identifier === user.email || identifier === user.username ? user : null),
     linkParticipantToUser: async () => undefined,
-    findOnboardedByEmail: async () => ({ id: 'participant-1', email: user.email }),
+    findOnboardedByEmail: async () => ({
+      id: 'participant-1',
+      participantType: 'RETAILER',
+      businessName: 'Test Merchant',
+      contactName: 'Jane Doe',
+      email: user.email,
+      phoneNumber: '254700000000',
+      settlementMethod: '',
+      settlementAccount: null,
+    }),
     findByEmail: async () => null,
     createUser: async () => user,
   };
@@ -127,6 +136,9 @@ test('login issues access tokens for 3 minutes and refresh tokens for 30 minutes
 
   assert.equal(accessPayload.exp - accessPayload.iat, 180);
   assert.equal(refreshPayload.exp - refreshPayload.iat, 1800);
+  assert.equal(result.profileComplete, false);
+  assert.deepEqual(result.incompleteFields, ['settlement method', 'settlement account']);
+  assert.equal(result.message, 'Your profile is incomplete. Missing required details: settlement method, settlement account.');
 });
 
 test('reset password rejects an invalid token', async () => {

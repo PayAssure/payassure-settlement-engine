@@ -1,17 +1,22 @@
 import { Post, Req, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiResponse } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../../../auth/jwt-auth.guard';
+import { SuperAdminGuard } from '../../../auth/super-admin.guard';
 import { accountBalanceService } from '../../services/account-balance.service';
 import { retailerEscrowTransferService } from '../../../retailer';
 import { MpesaHealthStkControllerBase } from './health-stk.controller.base';
 
 export abstract class MpesaBalanceControllerBase extends MpesaHealthStkControllerBase {
   @Post('mpesa/account-balance')
+  @UseGuards(JwtAuthGuard, SuperAdminGuard)
+  @ApiBearerAuth('access-token')
   @ApiOperation({
     summary: 'Request the M-Pesa account balance',
-    description: 'Submits an asynchronous AccountBalance query using the configured M-Pesa credentials. This endpoint is intentionally public and does not require JWT auth.',
+    description: 'Submits an asynchronous AccountBalance query using the configured M-Pesa credentials. Requires super-admin authorization.',
   })
   @ApiResponse({ status: 200, description: 'Account balance query accepted; Safaricom returns the raw provider response asynchronously to the configured callback URL.' })
+  @ApiResponse({ status: 401, description: 'Missing or invalid bearer token' })
+  @ApiResponse({ status: 403, description: 'Only super admins can access this endpoint' })
   @ApiResponse({ status: 500, description: 'M-Pesa credentials are missing or Safaricom rejected the request.' })
   async queryAccountBalance() {
     return accountBalanceService.queryAccountBalance();

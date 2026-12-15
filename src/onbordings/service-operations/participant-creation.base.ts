@@ -32,7 +32,7 @@ export abstract class OnbordingsParticipantCreationBase extends OnbordingsProfil
     );
     if (normalizedData.email && preparedPayment?.paymentActivationSecret && this.emailService) {
       try {
-        this.logger.log(`[PAYMENT_SECRET_EMAIL] Sending payment secret=${preparedPayment.paymentActivationSecret} to ${normalizedData.email}`);
+        this.logger.log(`[PAYMENT_SECRET_EMAIL] Sending payment secret to ${normalizedData.email}`);
         await this.emailService.sendPaymentSecretEmail({
           email: normalizedData.email,
           name: normalizedData.contactName || normalizedData.businessName,

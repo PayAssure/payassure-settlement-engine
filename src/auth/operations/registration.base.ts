@@ -57,9 +57,7 @@ export abstract class AuthRegistrationBase extends AuthUsersBase {
     }
 
     const profileComplete = this.isProfileComplete(onboarding);
-    if (profileComplete) {
-      await this.repository.activateBusinessIfComplete(data.email);
-    }
+    await this.repository.activateBusinessIfComplete(data.email);
 
     const existingUser = await this.repository.findByEmailOrUsername(data.username, data.email);
     if (existingUser) {
