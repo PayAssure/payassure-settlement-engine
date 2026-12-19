@@ -45,7 +45,7 @@ afterEach(() => {
   (SettlementService.prototype as any).preparePayoutBalance = actualPreparePayoutBalance;
 });
 
-test('KES payout balance carries small amounts forward and reserves at exactly KES 11', async () => {
+test('KES payout balance combines cash and M-Pesa accruals for one recipient at KES 11', async () => {
   const balances: any[] = [];
   const accruals: any[] = [];
   const batches: any[] = [];
@@ -108,21 +108,21 @@ test('KES payout balance carries small amounts forward and reserves at exactly K
   const prepare = actualPreparePayoutBalance.bind(service);
 
   const firstAccrual = await prepare({
-    settlementId: 'settlement-under-minimum-1',
+    settlementId: 'cash-settlement-under-minimum',
     party: 'RETAILER',
     recipientMerchantId: 'retailer-1',
     currency: 'KES',
     amount: 6,
   });
   const duplicateAccrual = await prepare({
-    settlementId: 'settlement-under-minimum-1',
+    settlementId: 'cash-settlement-under-minimum',
     party: 'RETAILER',
     recipientMerchantId: 'retailer-1',
     currency: 'KES',
     amount: 6,
   });
   const thresholdReached = await prepare({
-    settlementId: 'settlement-under-minimum-2',
+    settlementId: 'mpesa-settlement-crossing-minimum',
     party: 'RETAILER',
     recipientMerchantId: 'retailer-1',
     currency: 'KES',
