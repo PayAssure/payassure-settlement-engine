@@ -45,6 +45,10 @@ function maskPaymentIdentifier(value: string | undefined): string | undefined {
   return digits.length > 4 ? `****${digits.slice(-4)}` : '****';
 }
 
+export function isSupplierDirectoryEntry(supplier: { merchantId?: string | null }): supplier is { merchantId: string } {
+  return typeof supplier.merchantId === 'string' && supplier.merchantId.trim().length > 0;
+}
+
 export function toSupplierDirectoryEntry(supplier: SupplierDirectoryRecord) {
   const integration = supplier.integrations[0];
   const payment = supplier.payment && isJsonObject(supplier.payment) ? supplier.payment : undefined;
@@ -100,15 +104,22 @@ export class SupplierDirectoryService implements OnModuleDestroy {
 
   async getRegisteredSuppliers() {
     const suppliers = await this.prisma.onboardingParticipant.findMany({
-      where: { participantType: 'SUPPLIER' },
+      where: {
+        participantType: 'SUPPLIER',
+        integrations: { some: {} },
+      },
       orderBy: { businessName: 'asc' },
       select: supplierDirectorySelect,
     });
 
+    const directorySuppliers = suppliers
+      .map(toSupplierDirectoryEntry)
+      .filter(isSupplierDirectoryEntry);
+
     return {
       success: true,
-      count: suppliers.length,
-      suppliers: suppliers.map(toSupplierDirectoryEntry),
+      count: directorySuppliers.length,
+      suppliers: directorySuppliers,
     };
   }
 
