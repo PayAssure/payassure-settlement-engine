@@ -30,9 +30,17 @@ export class SettlementWebhookDeliveryService {
   constructor(private readonly prisma: PrismaClient) {}
 
   async notify(settlementId: string, eventType: SettlementWebhookEvent, details: Record<string, unknown> = {}) {
-    const settlement = await this.prisma.settlement.findUnique({ where: { id: settlementId } });
-    if (!settlement) {
+    const sourceSettlement = await this.prisma.settlement.findUnique({ where: { id: settlementId } });
+    if (!sourceSettlement) {
       throw new Error(`Cannot deliver ${eventType}: settlement ${settlementId} was not found`);
+    }
+    const sourceMetadata = this.jsonRecord(sourceSettlement.metadata);
+    const parentSettlementId = String(sourceMetadata.parentSettlementId ?? '').trim();
+    const settlement = parentSettlementId
+      ? await this.prisma.settlement.findUnique({ where: { id: parentSettlementId } })
+      : sourceSettlement;
+    if (!settlement) {
+      throw new Error(`Cannot deliver ${eventType}: parent settlement ${parentSettlementId} for ${settlementId} was not found`);
     }
 
     const retailer = await this.resolveRetailer(settlement);
@@ -42,7 +50,7 @@ export class SettlementWebhookDeliveryService {
     }
 
     const payoutAttempts = await this.prisma.b2BPayoutAttempt.findMany({
-      where: { settlementId },
+      where: { settlementId: { in: Array.from(new Set([settlement.id, sourceSettlement.id])) } },
       select: {
         party: true,
         recipientMerchantId: true,
@@ -55,6 +63,13 @@ export class SettlementWebhookDeliveryService {
     const eventId = randomUUID();
     const createdAt = new Date().toISOString();
     const cashFunding = this.cashFunding(settlement.metadata, settlement.currency);
+    const settlementMetadata = this.jsonRecord(settlement.metadata);
+    const paymentPayload = this.jsonRecord(settlement.paymentPayload);
+    const merchantTransactionReference = String(
+      paymentPayload.merchantTransactionReference
+        || settlementMetadata.originalMerchantReference
+        || settlement.merchantTransactionReference,
+    );
     const escrowBalance = cashFunding
       ? await retailerEscrowFloatService.getLedgerBalance(retailer.merchantId, this.prisma)
       : undefined;
@@ -66,8 +81,8 @@ export class SettlementWebhookDeliveryService {
         settlement: {
           id: settlement.id,
           reference: settlement.reference,
-          merchant_transaction_reference: settlement.merchantTransactionReference,
-          merchantTransactionReference: settlement.merchantTransactionReference,
+          merchant_transaction_reference: merchantTransactionReference,
+          merchantTransactionReference,
           amount: Number(settlement.amount),
           currency: settlement.currency,
           status: settlement.status,
@@ -100,7 +115,7 @@ export class SettlementWebhookDeliveryService {
     const delivery = await this.prisma.settlementWebhookDelivery.create({
       data: {
         eventId,
-        settlementId,
+        settlementId: settlement.id,
         integrationId: retailer.integrationId,
         merchantId: retailer.merchantId,
         eventType,
@@ -109,8 +124,14 @@ export class SettlementWebhookDeliveryService {
         status: 'PENDING',
       },
     });
-    this.enqueueImmediateDelivery(delivery.id, delivery.settlementId, retailer.secret);
+    this.enqueueImmediateDelivery(delivery.id, settlement.id, retailer.secret);
     return delivery;
+  }
+
+  private jsonRecord(value: unknown): Record<string, unknown> {
+    return value && typeof value === 'object' && !Array.isArray(value)
+      ? value as Record<string, unknown>
+      : {};
   }
 
   async notifyRetailerDeposit(depositId: string) {

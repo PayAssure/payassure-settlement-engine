@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
-import { toSupplierDirectoryEntry, type SupplierDirectoryRecord } from './supplier-directory.service';
+import { isSupplierDirectoryEntry, toSupplierDirectoryEntry, type SupplierDirectoryRecord } from './supplier-directory.service';
 
 function supplierRecord(payment: Record<string, string | boolean>): SupplierDirectoryRecord {
   return {
@@ -41,6 +41,19 @@ test('returns supplier contact details and safe integration metadata', () => {
   assert.equal(result.updatedAt.toISOString(), '2026-01-02T00:00:00.000Z');
   assert.equal('apiKey' in result.integration!, false);
   assert.equal('apiSecret' in result.integration!, false);
+});
+
+test('excludes supplier directory entries with null or blank merchant IDs', () => {
+  assert.equal(isSupplierDirectoryEntry({ merchantId: null }), false);
+  assert.equal(isSupplierDirectoryEntry({ merchantId: '' }), false);
+  assert.equal(isSupplierDirectoryEntry({ merchantId: '   ' }), false);
+  assert.equal(isSupplierDirectoryEntry({ merchantId: 'pay_supplier_001' }), true);
+
+  const result = toSupplierDirectoryEntry({
+    ...supplierRecord({}),
+    integrations: [],
+  });
+  assert.equal(isSupplierDirectoryEntry(result), false);
 });
 
 test('returns supplier merchant and limited M-Pesa payment details with phone masked', () => {

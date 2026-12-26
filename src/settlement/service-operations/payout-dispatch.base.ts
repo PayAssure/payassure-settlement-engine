@@ -5,6 +5,106 @@ import type { B2bGatewayResponse } from './types';
 import { finalizeSettlementPayoutReservation } from '../../retailer/services/transfer/helpers/settlement-payout-reservation';
 
 export abstract class SettlementPayoutDispatchBase extends SettlementGatewayRequestBase {
+  protected async preparePayoutBalance(input: {
+    settlementId: string;
+    party: 'SUPPLIER' | 'RETAILER';
+    recipientMerchantId: string;
+    currency: string;
+    amount: number;
+  }): Promise<{ deferred: boolean; alreadyPaid?: boolean; amount: number; balanceAmount: number; batchId?: string }> {
+    if (input.currency.toUpperCase() !== 'KES') {
+      return { deferred: false, amount: Math.round(input.amount), balanceAmount: input.amount };
+    }
+    if (!input.recipientMerchantId) {
+      throw new BadRequestException(`A recipient merchant ID is required to track the KES payout balance for ${input.party}`);
+    }
+
+    return this.prisma.$transaction(async (tx) => {
+      const uniqueKey = {
+        recipientMerchantId_party_currency: {
+          recipientMerchantId: input.recipientMerchantId,
+          party: input.party,
+          currency: 'KES',
+        },
+      };
+      const balance = await tx.settlementPayoutBalance.upsert({
+        where: uniqueKey,
+        create: {
+          recipientMerchantId: input.recipientMerchantId,
+          party: input.party,
+          currency: 'KES',
+        },
+        update: {},
+      });
+      await tx.$queryRaw`
+        SELECT "id"
+        FROM "settlement_payout_balances"
+        WHERE "id" = ${balance.id}
+        FOR UPDATE
+      `;
+
+      const batchKey = {
+        settlementId_party_recipientMerchantId_currency: {
+          settlementId: input.settlementId,
+          party: input.party,
+          recipientMerchantId: input.recipientMerchantId,
+          currency: 'KES',
+        },
+      };
+      const existingBatch = await tx.settlementPayoutBalanceBatch.findUnique({ where: batchKey });
+      if (existingBatch) {
+        return {
+          deferred: existingBatch.status !== 'PAID',
+          alreadyPaid: existingBatch.status === 'PAID',
+          amount: Number(existingBatch.amount),
+          balanceAmount: Number(balance.balance),
+          batchId: existingBatch.id,
+        };
+      }
+
+      const accrual = await tx.settlementPayoutBalanceAccrual.createMany({
+        data: [{
+          settlementId: input.settlementId,
+          recipientMerchantId: input.recipientMerchantId,
+          party: input.party,
+          currency: 'KES',
+          amount: input.amount,
+        }],
+        skipDuplicates: true,
+      });
+      if (accrual.count > 0) {
+        await tx.settlementPayoutBalance.update({
+          where: { id: balance.id },
+          data: { balance: { increment: input.amount } },
+        });
+      }
+
+      const updatedBalance = await tx.settlementPayoutBalance.findUniqueOrThrow({ where: { id: balance.id } });
+      const balanceAmount = Number(updatedBalance.balance);
+      const availableAmount = balanceAmount - Number(updatedBalance.reservedAmount);
+      const amount = Math.floor(availableAmount + Number.EPSILON);
+      if (amount < 11) {
+        return { deferred: true, amount: 0, balanceAmount };
+      }
+
+      const batch = await tx.settlementPayoutBalanceBatch.create({
+        data: {
+          balanceId: balance.id,
+          settlementId: input.settlementId,
+          recipientMerchantId: input.recipientMerchantId,
+          party: input.party,
+          currency: 'KES',
+          amount,
+        },
+      });
+      await tx.settlementPayoutBalance.update({
+        where: { id: balance.id },
+        data: { reservedAmount: { increment: amount } },
+      });
+      return { deferred: false, amount, balanceAmount, batchId: batch.id };
+    });
+  }
+
   async markPayoutOutcomeUnknown(settlementId: string, payoutReference: string): Promise<void> {
     const settlement = await this.repository.findSettlementById(settlementId);
     if (!settlement) {
@@ -174,7 +274,41 @@ export abstract class SettlementPayoutDispatchBase extends SettlementGatewayRequ
       throw new BadRequestException({ statusCode: 400, message: 'Payout amount must be greater than zero', error: 'INVALID_PAYOUT_AMOUNT' });
     }
     let roundedAmount = amount > 0 && amount < 1 ? 1 : Math.round(amount);
-    if (plannedAmount !== undefined && roundedAmount > plannedAmount) {
+    let payoutBalanceBatchId = typeof data.payoutBalanceBatchId === 'string' ? data.payoutBalanceBatchId : undefined;
+    if (payoutBalanceBatchId) {
+      roundedAmount = Number(data.balancePayoutAmount ?? roundedAmount);
+    } else if (String(workingSettlement.currency ?? 'KES').toUpperCase() === 'KES') {
+      const preparedBalance = await this.preparePayoutBalance({
+        settlementId: settlement.id,
+        party,
+        recipientMerchantId: resolvedPartyMerchantId ?? (party === 'RETAILER' ? '' : resolvedSupplierMerchantId ?? ''),
+        currency: String(workingSettlement.currency ?? 'KES'),
+        amount,
+      });
+      if (preparedBalance.alreadyPaid) {
+        return {
+          success: true,
+          status: 'COMPLETED',
+          skipped: true,
+          reason: 'PAYOUT_BALANCE_ALREADY_PAID',
+          settlementId: settlement.id,
+        };
+      }
+      if (preparedBalance.deferred) {
+        return {
+          success: true,
+          status: 'DEFERRED',
+          deferred: true,
+          settlementId: settlement.id,
+          recipientMerchantId: resolvedPartyMerchantId,
+          deferredAmount: amount,
+          pendingBalance: preparedBalance.balanceAmount,
+          minimumPayoutAmount: 11,
+        };
+      }
+      roundedAmount = preparedBalance.amount;
+      payoutBalanceBatchId = preparedBalance.batchId;
+    } else if (plannedAmount !== undefined && roundedAmount > plannedAmount) {
       roundedAmount = Math.floor(plannedAmount);
     }
     if (roundedAmount <= 0) {
@@ -201,8 +335,14 @@ export abstract class SettlementPayoutDispatchBase extends SettlementGatewayRequ
       recipientType: recipient.type,
       recipientPhone: recipient.phoneNumber ?? recipient.payerPhoneNumber ?? undefined,
       callbackIdentifier: newCallbackIdentifier,
-      metadata: { escrowFundedAmount },
+      metadata: { escrowFundedAmount, ...(payoutBalanceBatchId ? { payoutBalanceBatchId } : {}) },
     });
+    if (payoutBalanceBatchId && payoutAttemptResult.isNewAttempt) {
+      await this.prisma.settlementPayoutBalanceBatch.update({
+        where: { id: payoutBalanceBatchId },
+        data: { payoutReference: payoutAttemptResult.payoutReference },
+      });
+    }
     if (!payoutAttemptResult.isNewAttempt && ['COMPLETED', 'SUCCESSFUL'].includes(payoutAttemptResult.status)) {
       this.logger.warn('[PAYOUT] Payout already completed, skipping duplicate', {
         settlementId: settlement.id,

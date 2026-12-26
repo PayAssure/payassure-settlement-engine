@@ -1,0 +1,11 @@
+-- RenameIndex
+ALTER INDEX "settlement_payout_balance_accruals_recipientMerchantId_party_cu" RENAME TO "settlement_payout_balance_accruals_recipientMerchantId_part_idx";
+
+-- RenameIndex
+ALTER INDEX "settlement_payout_balance_accruals_settlementId_party_recipient" RENAME TO "settlement_payout_balance_accruals_settlementId_party_recip_key";
+
+-- RenameIndex
+ALTER INDEX "settlement_payout_balance_batches_settlementId_party_recipientM" RENAME TO "settlement_payout_balance_batches_settlementId_party_recipi_key";
+
+-- RenameIndex
+ALTER INDEX "settlement_payout_balances_recipientMerchantId_party_currency_k" RENAME TO "settlement_payout_balances_recipientMerchantId_party_curren_key";

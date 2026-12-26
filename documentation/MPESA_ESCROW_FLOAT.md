@@ -229,10 +229,10 @@ Settlements without CASH do not need this float gate. Development and test settl
 
 The service validates that:
 
-- `cashAmount` is finite, positive, and an integer KES amount.
+- `cashAmount` is finite and positive. Fractional allocation requirements are rounded up to the next whole KES for the balance check, so the required float is never understated.
 - A positive M-Pesa funding amount has a payer phone number.
 - The retailer has no active escrow transfer.
-- Callback-confirmed available balance is at least the settlement CASH amount.
+- Callback-confirmed available balance is at least the whole-KES rounded escrow requirement.
 
 Inside one database transaction, it claims the retailer float and creates a `RetailerEscrowTransfer` with:
 

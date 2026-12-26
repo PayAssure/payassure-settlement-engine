@@ -267,13 +267,14 @@ test('cash settlement reserves the DB balance without dispatching a retailer-to-
       settlementId: 'settlement-ledger-test',
       merchantTransactionReference: 'TXN-LEDGER-TEST',
       retailerMerchantId: 'retailer-ledger-test',
-      cashAmount: 2000,
+      cashAmount: 4.25,
       mpesaAmount: 0,
     });
     assert.equal(started.status, 'BALANCE_VERIFIED');
     assert.equal(started.payoutSource, 'CENTRAL_ACCOUNT');
     assert.equal(started.availableBalance, 10000);
     assert.equal(lockAcquisitions, 1);
+    assert.equal(Number(createdTransfer.amount), 5, 'fractional escrow requirements round up to whole KES');
     assert.equal(Number(createdTransfer.requiredBalance), 10000);
     assert.equal(createdTransfer.status, 'BALANCE_VERIFIED');
 

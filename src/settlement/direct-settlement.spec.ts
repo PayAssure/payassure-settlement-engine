@@ -151,7 +151,7 @@ test('DIRECT CASH_AND_MPESA plans exclude cash from retailer payout', () => {
   assert.equal(plan.escrowBalanceCheckRequired, false);
 });
 
-test('mixed supplier and direct CASH allocations reserve only whole KES and retain discarded fractions as fees', () => {
+test('mixed supplier and direct CASH allocations apply the flat fee consistently', () => {
   const dto = plainToInstance(InitiateSettlementDto, {
     merchantId: 'pay_retailer_001',
     merchantTransactionReference: 'TXN-MIXED-CASH-FRACTIONAL-001',
@@ -177,17 +177,16 @@ test('mixed supplier and direct CASH allocations reserve only whole KES and reta
     estimatedProcessingTime: 'N/A',
   });
 
-  assert.equal(allocatedSupplier?.supplierTotalAmount, 4);
-  assert.equal(allocatedSupplier?.retailerTotalAmount, 4);
+  assert.equal(allocatedSupplier?.supplierTotalAmount, 4.25);
+  assert.equal(allocatedSupplier?.retailerTotalAmount, 4.75);
   assert.equal(directAllocation?.supplierTotalAmount, 0);
-  assert.equal(directAllocation?.retailerTotalAmount, 9);
-  assert.equal(plan.escrowDebitAmount, 7);
-  assert.equal(plan.escrowDebitAmount % 1, 0);
-  assert.equal(plan.supplierPayoutAmount, 4);
-  assert.equal(normalized.metadata?.calculatedAllocation?.platformFee, 3);
-  assert.equal(settlementResult.supplierAmount, 4);
-  assert.equal(settlementResult.retailerAmount, 13);
-  assert.equal(settlementResult.systemAmount, 3);
+  assert.equal(directAllocation?.retailerTotalAmount, 9.5);
+  assert.equal(plan.escrowDebitAmount, 5.75);
+  assert.equal(plan.supplierPayoutAmount, 4.25);
+  assert.equal(normalized.metadata?.calculatedAllocation?.platformFee, 1.5);
+  assert.equal(settlementResult.supplierAmount, 4.25);
+  assert.equal(settlementResult.retailerAmount, 14.25);
+  assert.equal(settlementResult.systemAmount, 1.5);
   assert.equal(
     normalized.suppliers?.reduce(
       (sum, supplier) => sum
@@ -216,10 +215,10 @@ test('SPLIT cash and MPESA plans constrain payouts to supplier and retailer allo
   const mpesaPlan = buildSplitPlan([{ type: 'MPESA', amount: 10, phoneNumber: '254700000000' }]);
 
   assert.equal(cashPlan.settlementMode, 'SPLIT');
-  assert.equal(cashPlan.supplierPayoutAmount, 4);
+  assert.equal(cashPlan.supplierPayoutAmount, 4.25);
   assert.equal(cashPlan.retailerPayoutAmount, 0);
-  assert.equal(cashPlan.escrowDebitAmount, 6);
+  assert.equal(cashPlan.escrowDebitAmount, 5.75);
   assert.equal(cashPlan.escrowBalanceCheckRequired, true);
-  assert.equal(mpesaPlan.supplierPayoutAmount, 4);
-  assert.equal(mpesaPlan.retailerPayoutAmount, 4);
+  assert.equal(mpesaPlan.supplierPayoutAmount, 4.25);
+  assert.equal(mpesaPlan.retailerPayoutAmount, 4.25);
 });

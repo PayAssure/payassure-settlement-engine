@@ -75,8 +75,12 @@ export async function initiateOperation(
     data.suppliers = aggregateSuppliers(data.suppliers) as any;
     const settlementPlan = buildSettlementPlan(data);
     data.metadata = { ...(data.metadata ?? {}), settlementPlan };
-    const cashAmount = normalizePaymentMethods(data)
+    const paymentMethods = normalizePaymentMethods(data);
+    const cashAmount = paymentMethods
       .filter((method) => String(method.type ?? '').trim().toUpperCase() === 'CASH')
+      .reduce((sum, method) => sum + method.amount, 0);
+    const mpesaAmount = paymentMethods
+      .filter((method) => String(method.type ?? '').trim().toUpperCase() === 'MPESA')
       .reduce((sum, method) => sum + method.amount, 0);
     if (settlementPlan.escrowBalanceCheckRequired && !(await retailerEscrowTransferService.hasFloatConfig(retailerMerchantId))) {
       throw new BadRequestException(`Retailer escrow daily float is not configured for ${retailerMerchantId}; CASH settlement was blocked.`);
@@ -92,12 +96,13 @@ export async function initiateOperation(
       data,
     );
 
-    await onSettlementAccepted?.({
+    const cashEscrowPreflight = cashAmount > 0 && mpesaAmount === 0 && settlementPlan.escrowBalanceCheckRequired;
+    const acceptedResponse: SettlementResponseDto = {
       success: true,
       settlement: {
         settlementId: primarySettlement.id,
         merchantId: retailerMerchantId,
-        status: SettlementStatus.INITIATED,
+        status: cashEscrowPreflight ? SettlementStatus.PENDING_PROCESSING : SettlementStatus.INITIATED,
         amount: Number(primarySettlement.amount),
         retailerAmount: settlementPlan.retailerEntitlement,
         supplierAmount: settlementPlan.supplierAmount,
@@ -106,13 +111,23 @@ export async function initiateOperation(
         currency: primarySettlement.currency ?? data.currency,
         reference: primarySettlement.reference,
         createdAt: primarySettlement.createdAt,
-        estimatedProcessingTime: 'Processing queued',
+        estimatedProcessingTime: cashEscrowPreflight ? 'Awaiting payout callbacks' : 'Processing queued',
       },
-      message: 'Settlement created; processing will continue asynchronously.',
+      message: cashEscrowPreflight
+        ? 'Settlement accepted; escrow balance verified and processing will continue asynchronously.'
+        : 'Settlement created; processing will continue asynchronously.',
       children: [],
-    }, 201);
+    };
+    const acceptSettlement = async () => {
+      await onSettlementAccepted?.(acceptedResponse, 201);
+      void Promise.resolve()
+        .then(() => repository.touchSession(session.id))
+        .catch((error: unknown) => {
+          logger.warn(`Failed to touch settlement session ${session.id}: ${error instanceof Error ? error.message : String(error)}`);
+        });
+    };
+    if (!cashEscrowPreflight) await acceptSettlement();
 
-    await repository.touchSession(session.id);
     if (
       settlementPlan.settlementMode === 'DIRECT'
       && settlementPlan.paymentMethod === 'CASH'
@@ -185,6 +200,12 @@ export async function initiateOperation(
       allocateCashSettlement,
     };
     const deferredPaymentResult = await initiateCustomerPayment(context);
+    if (cashEscrowPreflight) {
+      if (deferredPaymentResult && !deferredPaymentResult.success) {
+        throw new BadRequestException(deferredPaymentResult.message);
+      }
+      await acceptSettlement();
+    }
     if (deferredPaymentResult && !deferredPaymentResult.success) return deferredPaymentResult;
 
     const allocations = await createSupplierSettlements({

@@ -59,7 +59,9 @@ export async function initiateCustomerPayment(context: SettlementInitiationConte
   if (cashAmount > 0) {
     const escrowDebitAmount = Number(settlementPlan?.escrowDebitAmount ?? cashAmount);
     if (escrowDebitAmount <= 0) return undefined;
-    const hasLiveEscrowFloat = await retailerEscrowTransferService.hasFloatConfig(retailerMerchantId);
+    const hasLiveEscrowFloat = mpesaAmount > 0
+      ? await retailerEscrowTransferService.hasFloatConfig(retailerMerchantId)
+      : true;
     if (mpesaAmount > 0) {
       const fundingPlan = {
         cashAmount: escrowDebitAmount,

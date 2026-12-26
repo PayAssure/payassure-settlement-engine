@@ -18,18 +18,20 @@ class RetailerEscrowBalanceQueryService {
     mpesaAmount: number;
     mpesaPayerPhone?: string;
   }): Promise<EscrowJsonRecord> {
+    // Ignore floating-point noise at whole-KES boundaries before rounding the required balance upward.
+    const balanceCheckAmount = Math.ceil(
+      request.cashAmount - Number.EPSILON * Math.max(1, Math.abs(request.cashAmount)),
+    );
     this.logger.log('[ESCROW_TRANSFER][START]', {
       settlementId: request.settlementId,
       merchantTransactionReference: request.merchantTransactionReference,
       retailerMerchantId: request.retailerMerchantId,
       cashAmount: request.cashAmount,
+      balanceCheckAmount,
       mpesaAmount: request.mpesaAmount,
     });
     if (!Number.isFinite(request.cashAmount) || request.cashAmount <= 0) {
       throw new Error('cashAmount must be greater than zero');
-    }
-    if (!Number.isInteger(request.cashAmount)) {
-      throw new Error('cashAmount must be an integer amount in KES');
     }
     if (!Number.isInteger(request.mpesaAmount)) {
       throw new Error('mpesaAmount must be an integer amount in KES');
@@ -73,10 +75,10 @@ class RetailerEscrowBalanceQueryService {
           throw new ConflictException(`An escrow transfer is already being reserved for retailer ${request.retailerMerchantId}`);
         }
         const currentAvailableBalance = await retailerEscrowFloatService.getAvailableBalance(config.id, tx);
-        if (currentAvailableBalance < request.cashAmount) {
-          const shortfall = request.cashAmount - currentAvailableBalance;
+        if (currentAvailableBalance < balanceCheckAmount) {
+          const shortfall = balanceCheckAmount - currentAvailableBalance;
           throw new BadRequestException(
-            `Insufficient retailer escrow balance: available ${currentAvailableBalance} KES; requested ${request.cashAmount} KES; shortfall ${shortfall} KES.`,
+            `Insufficient retailer escrow balance: available ${currentAvailableBalance} KES; requested ${balanceCheckAmount} KES; shortfall ${shortfall} KES.`,
           );
         }
         const transfer = await tx.retailerEscrowTransfer.create({
@@ -85,7 +87,7 @@ class RetailerEscrowBalanceQueryService {
             settlementId: request.settlementId,
             retailerEscrowFloatId: config.id,
             retailerMerchantId: request.retailerMerchantId,
-            amount: new Prisma.Decimal(request.cashAmount),
+            amount: new Prisma.Decimal(balanceCheckAmount),
             mpesaAmount: new Prisma.Decimal(request.mpesaAmount),
             mpesaPayerPhone: request.mpesaPayerPhone ?? null,
             mpesaStatus: request.mpesaAmount > 0 ? 'NOT_STARTED' : 'NOT_REQUIRED',
@@ -111,7 +113,7 @@ class RetailerEscrowBalanceQueryService {
     await updateEscrowSettlementMetadata(request.settlementId, {
       escrowStatus: 'BALANCE_VERIFIED',
       transferId: created.id,
-      cashAmount: request.cashAmount,
+      cashAmount: balanceCheckAmount,
       mpesaAmount: request.mpesaAmount,
       ...(request.mpesaAmount === 0 ? { payoutSource: 'CENTRAL_ACCOUNT' } : {}),
     });
@@ -125,7 +127,7 @@ class RetailerEscrowBalanceQueryService {
       settlementId: request.settlementId,
       transferId: created.id,
       merchantTransactionReference: request.merchantTransactionReference,
-      cashAmount: request.cashAmount,
+      cashAmount: balanceCheckAmount,
       mpesaAmount: request.mpesaAmount,
       status: created.status,
     });
@@ -135,8 +137,8 @@ class RetailerEscrowBalanceQueryService {
       transferId: created.id,
       retailerMerchantId: request.retailerMerchantId,
       availableBalance,
-      cashAmount: request.cashAmount,
-      projectedBalanceAfterSuccess: availableBalance - request.cashAmount,
+      cashAmount: balanceCheckAmount,
+      projectedBalanceAfterSuccess: availableBalance - balanceCheckAmount,
     });
 
     if (request.mpesaAmount > 0) {
@@ -152,7 +154,7 @@ class RetailerEscrowBalanceQueryService {
       settlementId: request.settlementId,
       transferId: created.id,
       retailerMerchantId: request.retailerMerchantId,
-      amount: request.cashAmount,
+      amount: balanceCheckAmount,
       availableBalance,
       b2bCollectionSkipped: true,
     });

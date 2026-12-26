@@ -2,3 +2,5 @@ node_modules
 dist
 .env
 privatekey.pem
+# Local database backups
+/backups/

@@ -98,6 +98,40 @@ test('failed customer payment does not create supplier settlements', async () =>
   }
 });
 
+test('cash escrow failures reject before settlement acceptance', async () => {
+  const fixture = makeInitiationFixture({ type: 'CASH', provider: 'ESCROW', amount: 10_000 });
+  const paymentModule = customerPayment as any;
+  const originalInitiateCustomerPayment = paymentModule.initiateCustomerPayment;
+  const originalHasFloatConfig = retailerEscrowTransferService.hasFloatConfig;
+  let accepted = false;
+  paymentModule.initiateCustomerPayment = async () => ({
+    success: false,
+    message: 'Insufficient retailer escrow balance: available 0 KES; requested 10000 KES.',
+  });
+  retailerEscrowTransferService.hasFloatConfig = async () => true;
+
+  try {
+    await assert.rejects(
+      () => initiateOperation(
+        {},
+        fixture.repository,
+        fixture.logger,
+        'token',
+        fixture.data as any,
+        ['KES'],
+        undefined,
+        async () => { accepted = true; },
+      ),
+      /Insufficient retailer escrow balance/,
+    );
+    assert.equal(accepted, false);
+    assert.deepEqual(fixture.created, ['parent']);
+  } finally {
+    paymentModule.initiateCustomerPayment = originalInitiateCustomerPayment;
+    retailerEscrowTransferService.hasFloatConfig = originalHasFloatConfig;
+  }
+});
+
 test('cash settlement allocates after the DB balance has been reserved', async () => {
   const fixture = makeInitiationFixture({ type: 'CASH', provider: 'ESCROW', amount: 10_000 });
   const paymentModule = customerPayment as any;
@@ -106,6 +140,10 @@ test('cash settlement allocates after the DB balance has been reserved', async (
   let allocationCalled = false;
   let acceptedResponse: any;
   let acceptedStatus: number | undefined;
+  let sessionTouchAfterAcceptance = false;
+  (fixture.repository as any).touchSession = async () => {
+    sessionTouchAfterAcceptance = acceptedStatus === 201;
+  };
   paymentModule.initiateCustomerPayment = async () => ({
     success: true,
     cashAllocationReady: true,
@@ -142,7 +180,8 @@ test('cash settlement allocates after the DB balance has been reserved', async (
     assert.equal(allocationCalled, true);
     assert.equal(acceptedStatus, 201);
     assert.equal(acceptedResponse.settlement.settlementId, 'settlement-1');
-    assert.equal(acceptedResponse.settlement.status, 'INITIATED');
+    assert.equal(acceptedResponse.settlement.status, 'PENDING_PROCESSING');
+    assert.equal(sessionTouchAfterAcceptance, true);
     assert.equal(response.success, true);
     assert.equal(response.settlement.status, 'PROCESSING');
   } finally {

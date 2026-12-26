@@ -21,7 +21,7 @@ export abstract class OnbordingsPaymentActivationBase extends OnbordingsPaymentD
     return this.toResponse(activatedParticipant);
   }
 
-  async resendPaymentActivationSecret(user: any): Promise<{ message: string }> {
+  async resendPaymentActivationSecret(user: any): Promise<{ message: string; paymentSecret: string }> {
     const email = user?.email ?? '';
     if (!email) throw new UnauthorizedException('Authenticated user email is required');
     if (!this.emailService) throw new InternalServerErrorException('Payment activation email service is not configured');
@@ -51,6 +51,7 @@ export abstract class OnbordingsPaymentActivationBase extends OnbordingsPaymentD
         paymentSecret: activationSecret.secret,
         expiresAt: activationSecret.expiresAt,
       }, 'resend');
+      this.logger.log(`Payment secret resend to ${email}: ${activationSecret.secret}`);
     } catch (error) {
       this.logger.error(
         `Unable to send payment activation secret email to ${email}`,
@@ -59,6 +60,9 @@ export abstract class OnbordingsPaymentActivationBase extends OnbordingsPaymentD
       throw new InternalServerErrorException('Unable to send payment activation secret email. Please retry.');
     }
 
-    return { message: 'A new payment activation secret has been sent to your email address.' };
+    return {
+      message: 'A new payment activation secret has been sent to your email address.',
+      paymentSecret: activationSecret.secret,
+    };
   }
 }

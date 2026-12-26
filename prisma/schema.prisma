@@ -243,16 +243,16 @@ enum SettlementSessionStatus {
 }
 
 model Settlement {
-  id                           String                      @id @default(cuid())
+  id                           String                           @id @default(cuid())
   businessId                   String
   integrationId                String
-  amount                       Decimal                     @db.Decimal(18, 2)
+  amount                       Decimal                          @db.Decimal(18, 2)
   currency                     String
   settlementMethod             String
-  reference                    String                      @unique
+  reference                    String                           @unique
   merchantTransactionReference String
   paymentPayload               Json?
-  status                       SettlementStatus            @default(INITIATED)
+  status                       SettlementStatus                 @default(INITIATED)
   description                  String?
   bankReference                String?
   bankTransactionId            String?
@@ -261,10 +261,12 @@ model Settlement {
   metadata                     Json?
   paymentSnapshot              Json?
   transactions                 Transaction[]
-  b2bPayoutAttempts            B2BPayoutAttempt[]          @relation("B2BPayoutAttempts")
-  escrowTransfers              RetailerEscrowTransfer[]    @relation("SettlementEscrowTransfers")
+  b2bPayoutAttempts            B2BPayoutAttempt[]               @relation("B2BPayoutAttempts")
+  payoutBalanceAccruals        SettlementPayoutBalanceAccrual[]
+  payoutBalanceBatches         SettlementPayoutBalanceBatch[]
+  escrowTransfers              RetailerEscrowTransfer[]         @relation("SettlementEscrowTransfers")
   webhookDeliveries            SettlementWebhookDelivery[]
-  createdAt                    DateTime                    @default(now())
+  createdAt                    DateTime                         @default(now())
   processedAt                  DateTime?
   completedAt                  DateTime?
   failedAt                     DateTime?
@@ -275,6 +277,57 @@ model Settlement {
   @@index([integrationId])
   @@index([status])
   @@index([createdAt])
+}
+
+model SettlementPayoutBalance {
+  id                  String                         @id @default(cuid())
+  recipientMerchantId String
+  party               ParticipantType
+  currency            String
+  balance             Decimal                        @default(0) @db.Decimal(18, 2)
+  reservedAmount      Decimal                        @default(0) @db.Decimal(18, 2)
+  batches             SettlementPayoutBalanceBatch[]
+  createdAt           DateTime                       @default(now())
+  updatedAt           DateTime                       @updatedAt
+
+  @@unique([recipientMerchantId, party, currency])
+  @@map("settlement_payout_balances")
+}
+
+model SettlementPayoutBalanceAccrual {
+  id                  String          @id @default(cuid())
+  settlementId        String
+  settlement          Settlement      @relation(fields: [settlementId], references: [id], onDelete: Restrict)
+  recipientMerchantId String
+  party               ParticipantType
+  currency            String
+  amount              Decimal         @db.Decimal(18, 2)
+  createdAt           DateTime        @default(now())
+
+  @@unique([settlementId, party, recipientMerchantId, currency])
+  @@index([recipientMerchantId, party, currency, createdAt])
+  @@map("settlement_payout_balance_accruals")
+}
+
+model SettlementPayoutBalanceBatch {
+  id                  String                  @id @default(cuid())
+  balanceId           String
+  balance             SettlementPayoutBalance @relation(fields: [balanceId], references: [id], onDelete: Restrict)
+  settlementId        String
+  settlement          Settlement              @relation(fields: [settlementId], references: [id], onDelete: Restrict)
+  recipientMerchantId String
+  party               ParticipantType
+  currency            String
+  amount              Decimal                 @db.Decimal(18, 2)
+  status              String                  @default("RESERVED")
+  payoutReference     String?
+  createdAt           DateTime                @default(now())
+  updatedAt           DateTime                @updatedAt
+  paidAt              DateTime?
+
+  @@unique([settlementId, party, recipientMerchantId, currency])
+  @@index([balanceId, status])
+  @@map("settlement_payout_balance_batches")
 }
 
 model RetailerEscrowFloat {

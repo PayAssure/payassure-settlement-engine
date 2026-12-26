@@ -46,9 +46,18 @@ export async function finalizeSettlementPayoutReservationInTransaction(
   if (escrowFunding.payoutSource !== 'CENTRAL_ACCOUNT') return { finalized: false };
 
   const splitRecords = Array.isArray(metadata.splitRecords) ? metadata.splitRecords : [];
+  const latestSplitRecord = splitRecords.at(-1);
   const allocationPlan = metadata.allocationPlan && typeof metadata.allocationPlan === 'object'
     ? metadata.allocationPlan as Record<string, any>
     : {};
+  const deferredSupplierAllocations = Array.isArray(latestSplitRecord?.allocations?.suppliers)
+    ? latestSplitRecord.allocations.suppliers
+    : Array.isArray(allocationPlan.allocations)
+      ? allocationPlan.allocations.filter((allocation: any) => allocation.party === 'SUPPLIER')
+      : [];
+  const deferredEscrowFunding = deferredSupplierAllocations
+      .filter((allocation: any) => allocation.status === 'PENDING_BALANCE')
+      .reduce((sum: number, allocation: any) => sum + Math.max(0, Number(allocation.escrowFundedAmount ?? 0)), 0)
   const allocationCount = Array.isArray(allocationPlan.payoutInstructions)
     ? allocationPlan.payoutInstructions.filter((instruction: any) => Number(instruction.amount) > 0).length
     : Array.isArray(allocationPlan.allocations)
@@ -56,8 +65,9 @@ export async function finalizeSettlementPayoutReservationInTransaction(
         allocation.destination === 'B2B payout' && Number(allocation.amount) > 0
       )).length
       : 0;
-  const expectedPayoutCount = Number(splitRecords.at(-1)?.expectedPayoutCount ?? allocationCount);
-  if (!Number.isInteger(expectedPayoutCount) || expectedPayoutCount <= 0) return { finalized: false };
+  const expectedPayoutCount = Number(latestSplitRecord?.expectedPayoutCount ?? allocationCount);
+  if (!Number.isInteger(expectedPayoutCount) || expectedPayoutCount < 0) return { finalized: false };
+  if (expectedPayoutCount === 0 && deferredEscrowFunding <= 0) return { finalized: false };
 
   const transfer = escrowFunding.transferId
     ? await tx.retailerEscrowTransfer.findUnique({ where: { id: escrowFunding.transferId } })
@@ -83,13 +93,15 @@ export async function finalizeSettlementPayoutReservationInTransaction(
     && typeof attempt.metadata === 'object'
     && Object.prototype.hasOwnProperty.call(attempt.metadata, 'escrowFundedAmount')
   ));
-  const requestedDebit = hasExplicitFunding
+  const successfulEscrowFunding = hasExplicitFunding
     ? successfulAttempts.reduce((sum: number, attempt: any) => (
       sum + Math.max(0, Number(attempt.metadata?.escrowFundedAmount ?? 0))
-    ), 0) + (
-      successfulAttempts.some((attempt: any) => Number(attempt.metadata?.escrowFundedAmount ?? 0) > 0)
-        ? Math.max(0, Number(metadata.settlementPlan?.platformFeeAmount ?? 0))
-        : 0
+    ), 0)
+    : 0;
+  const hasEscrowFunding = successfulEscrowFunding > 0 || deferredEscrowFunding > 0;
+  const requestedDebit = hasExplicitFunding || deferredEscrowFunding > 0
+    ? successfulEscrowFunding + deferredEscrowFunding + (
+      hasEscrowFunding ? Math.max(0, Number(metadata.settlementPlan?.platformFeeAmount ?? 0)) : 0
     )
     : successfulAttempts.length === attempts.length
       ? Number(transfer.amount)

@@ -34,6 +34,7 @@ export abstract class OnbordingsPaymentControllerBase extends OnbordingsApiKeysC
       type: 'object',
       properties: {
         message: { type: 'string', example: 'A new payment activation secret has been sent to your email address.' },
+        paymentSecret: { type: 'string', example: 'paysec_7f3c9a2b6d2f4e8a1c5b9d0e3f6a8c2b' },
       },
     },
   })
@@ -41,7 +42,7 @@ export abstract class OnbordingsPaymentControllerBase extends OnbordingsApiKeysC
   @ApiResponse({ status: 403, type: ErrorResponseDto, description: 'The payment destination is not configured or is not pending verification.' })
   @ApiResponse({ status: 404, type: ErrorResponseDto, description: 'Onboarding participant not found for the authenticated user.' })
   @ApiResponse({ status: 500, type: ErrorResponseDto, description: 'The activation secret email could not be sent.' })
-  async resendPaymentActivationSecret(@Request() req: any): Promise<{ message: string }> {
+  async resendPaymentActivationSecret(@Request() req: any): Promise<{ message: string; paymentSecret: string }> {
     return this.service.resendPaymentActivationSecret(req.user);
   }
 
