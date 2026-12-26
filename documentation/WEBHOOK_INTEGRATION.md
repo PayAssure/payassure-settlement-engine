@@ -115,6 +115,10 @@ not the customer collection outcome. Use the `payment.collection.*` event to
 determine whether customer funds were collected. Payout attempts are reported
 separately in `data.payouts`. The retailer delivery can contain payout attempts
 for both retailer and suppliers; no webhook is sent to suppliers.
+If an event is triggered by a supplier child settlement, PayAssure still sends
+the parent sale's settlement ID, total amount, and original
+`merchantTransactionReference` so the retailer POS can correlate the event to
+the transaction it initiated.
 
 `data.cash_funding` is included only after a positive cash amount has been
 reserved from the retailer's database-backed virtual balance for payout. It

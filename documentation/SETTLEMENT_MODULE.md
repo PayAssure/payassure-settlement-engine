@@ -154,6 +154,7 @@ The initiation endpoint validates and persists the settlement record, then retur
 - `phoneNumber` is required for an `MPESA` funding method.
 - M-Pesa recipient numbers may be provided as `0791614036`, `+254791614036`, or `254791614036`; payouts are sent in Safaricom format as `254791614036`.
 - MPESA funding is collected directly from the customer. In mixed CASH/MPESA settlements, retailer escrow is used only for the CASH amount, and its transfer starts after the MPESA collection succeeds.
+- Fractional KES allocations are retained for settlement accounting. When they produce a fractional escrow requirement, the retailer balance check rounds that requirement up to the next whole KES.
 - `supplierMerchantId` must resolve to an active supplier with a verified payout destination.
 - `supplierAmount` and `retailerAmount` are supplied by the retailer system.
 - `platformFee` must not be supplied by the client.

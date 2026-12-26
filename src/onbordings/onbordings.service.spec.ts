@@ -343,6 +343,7 @@ test('resendPaymentActivationSecret rotates the pending secret and emails it to 
   const expiryTime = new Date(updatedPayment?.paymentActivationSecretExpiresAt as string).getTime();
 
   assert.equal(response.message, 'A new payment activation secret has been sent to your email address.');
+  assert.equal(response.paymentSecret, emailedSecret);
   assert.equal(sentEmail?.email, 'jane@example.com');
   assert.equal(sentEmail?.name, 'Jane Doe');
   assert.equal(sentEmail?.context, 'resend');
@@ -352,7 +353,7 @@ test('resendPaymentActivationSecret rotates the pending secret and emails it to 
   assert.ok(expiryTime > Date.now());
   assert.equal(updatedPayment?.verificationAttempts, 0);
   assert.equal('paymentActivationSecret' in (updatedPayment ?? {}), false);
-  assert.equal(JSON.stringify(response).includes(emailedSecret), false);
+  assert.equal(JSON.stringify(response).includes(emailedSecret), true);
 });
 
 test('resendPaymentActivationSecret rejects payment destinations that are not pending', async () => {

@@ -93,25 +93,45 @@ test('settlement webhook delivery sends only to the retailer endpoint and signs 
 
   const deliveryStore = createWebhookDeliveryStore();
   const deliveryLogs: Array<{ message: string; details: Record<string, any> }> = [];
+  const parentSettlement = {
+    id: 'settlement-parent',
+    businessId: 'retailer-1',
+    integrationId: 'retailer-integration',
+    reference: 'PASTL-ORDER-1',
+    merchantTransactionReference: 'MTXN-ORDER-1',
+    amount: 1000,
+    currency: 'KES',
+    status: 'PROCESSING',
+    metadata: {
+      originalMerchantReference: 'ORDER-1',
+      fundingPlan: { cashAmount: 100, mpesaAmount: 0 },
+      escrowFunding: { cashAmount: 100, payoutSource: 'CENTRAL_ACCOUNT' },
+    },
+    paymentPayload: {
+      merchantTransactionReference: 'ORDER-1',
+      suppliers: [{ supplierMerchantId: 'supplier-merchant' }],
+    },
+    transactions: [],
+  };
+  const childSettlement = {
+    ...parentSettlement,
+    id: 'settlement-child',
+    reference: 'ORDER-1-supplier-0',
+    merchantTransactionReference: 'MTXN-ORDER-1-supplier-0',
+    amount: 800,
+    metadata: {
+      originalMerchantReference: 'ORDER-1',
+      parentSettlementId: parentSettlement.id,
+    },
+  };
   const prisma = {
     ...deliveryStore.store,
     settlement: {
-      findUnique: async () => ({
-        id: 'settlement-1',
-        businessId: 'retailer-1',
-        integrationId: 'retailer-integration',
-        reference: 'SET-1',
-        merchantTransactionReference: 'ORDER-1',
-        amount: 1000,
-        currency: 'KES',
-        status: 'PROCESSING',
-        metadata: {
-          fundingPlan: { cashAmount: 100, mpesaAmount: 0 },
-          escrowFunding: { cashAmount: 100, payoutSource: 'CENTRAL_ACCOUNT' },
-        },
-        paymentPayload: { suppliers: [{ supplierMerchantId: 'supplier-merchant' }] },
-        transactions: [],
-      }),
+      findUnique: async ({ where }: any) => (
+        where.id === parentSettlement.id ? parentSettlement
+          : where.id === childSettlement.id ? childSettlement
+            : null
+      ),
     },
     integration: {
       findUnique: async () => ({
@@ -157,7 +177,7 @@ test('settlement webhook delivery sends only to the retailer endpoint and signs 
     (service as any).logger = {
       log: (message: string, details: Record<string, any>) => deliveryLogs.push({ message, details }),
     };
-    const delivery = await service.notify('settlement-1', 'payment.collection.succeeded', { status: 'PAID' });
+    const delivery = await service.notify('settlement-child', 'payment.collection.succeeded', { status: 'PAID' });
     await waitForImmediateDelivery(service, delivery);
 
     assert.equal(calls.length, 1);
@@ -169,6 +189,9 @@ test('settlement webhook delivery sends only to the retailer endpoint and signs 
     assert.equal(call.headers.get('x-payassure-event'), 'payment.collection.succeeded');
     assert.equal(call.headers.get('x-payassure-event-id'), body.id);
     assert.equal(signature, `t=${timestamp},v1=${createHmac('sha256', secret).update(`${timestamp}.${call.body}`).digest('hex')}`);
+    assert.equal(body.data.settlement.id, parentSettlement.id);
+    assert.equal(body.data.settlement.reference, parentSettlement.reference);
+    assert.equal(body.data.settlement.amount, parentSettlement.amount);
     assert.equal(body.data.settlement.merchant_transaction_reference, 'ORDER-1');
     assert.equal(body.data.settlement.merchantTransactionReference, 'ORDER-1');
     assert.equal(body.data.details.status, 'PAID');
@@ -199,6 +222,8 @@ test('settlement webhook delivery sends only to the retailer endpoint and signs 
       'x-receiver': 'pos',
     });
     assert.equal(deliveryLogs[1].details.body, 'accepted');
+    assert.ok(delivery);
+    assert.equal(delivery.settlementId, parentSettlement.id);
   } finally {
     globalThis.fetch = originalFetch;
   }
